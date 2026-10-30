@@ -1,6 +1,7 @@
 """Immutable program files and writable per-user data, for source or release."""
 
 import os
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,5 +34,9 @@ MODELS = DATA / "models" if PACKAGED or _NAMED else ROOT / "install/models"
 # moves: every server, an upgrade (dev/tools/install.sh) and a source build see
 # all of them, whatever data directory each runs with.
 RUNTIME = _SUPPORT / "runtime" if PACKAGED else ROOT / "build/runtime"
-PYTHON = ROOT / ("python/bin/python3" if PACKAGED else ".venv/bin/python")
+# The interpreter running the launcher also runs the children it starts: a
+# stock release starts it from its own python/bin/python3, while a bundle
+# that supplies a shared interpreter starts it from that one. A source
+# checkout keeps its own venv.
+PYTHON = Path(sys.executable) if PACKAGED else ROOT / ".venv/bin/python"
 BINARY = ROOT / ("engine/splash" if PACKAGED else "build/splash")
