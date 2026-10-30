@@ -1,5 +1,7 @@
-"""Where a source checkout and a packaged install keep their data."""
+"""Where a source checkout and a packaged install keep their data, and the
+interpreter a release's launcher runs its children on."""
 
+import importlib.util
 import json
 import os
 import pwd
@@ -10,6 +12,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from install import paths
+
 REPO = Path(__file__).resolve().parents[3]
 READ = (
     "import json, sys\n"
@@ -18,6 +22,16 @@ READ = (
     "print(json.dumps({name: str(getattr(paths, name))"
     " for name in ('DATA', 'MODELS', 'RUNTIME', 'PIN_OWNERS')}))\n"
 )
+
+
+def _load_packaged_paths(root: Path):
+    """The same module, beside a release.json, as a packaged release has it."""
+    spec = importlib.util.spec_from_file_location(
+        "packaged_paths", root / "install" / "paths.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class PathsTests(unittest.TestCase):
@@ -141,6 +155,22 @@ class PathsTests(unittest.TestCase):
             "error: SPLASH_DATA_DIR must be an absolute path, not 'data'\n",
         )
         self.assertEqual(list(self.root.iterdir()), [self.home])
+
+    def test_a_packaged_runtime_runs_its_children_on_its_own_interpreter(self):
+        """A release supplied with an interpreter uses that one for its children.
+
+        ``install/launcher.py`` starts both the model preparation and the
+        server with ``paths.PYTHON``. A release launched from the app's shared
+        interpreter must therefore hand that same interpreter to its children,
+        not a python path inside the release that the app does not carry.
+        """
+        packaged = _load_packaged_paths(self.tree(packaged=True))
+        self.assertTrue(packaged.PACKAGED)
+        self.assertEqual(packaged.PYTHON, Path(sys.executable))
+
+    def test_a_source_checkout_keeps_its_venv(self):
+        self.assertFalse(paths.PACKAGED)
+        self.assertEqual(paths.PYTHON, paths.ROOT / ".venv" / "bin" / "python")
 
 
 if __name__ == "__main__":
