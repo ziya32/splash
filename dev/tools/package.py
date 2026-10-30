@@ -332,6 +332,15 @@ def main(argv=None):
     parser.add_argument(
         "--url", help="published tarball URL; defaults to GitHub Releases"
     )
+    parser.add_argument(
+        "--no-python",
+        action="store_true",
+        help=(
+            "stage the release layout without Splash's Python environment. "
+            "For a bundle that supplies its own interpreter; no Homebrew "
+            "formula is written."
+        ),
+    )
     args = parser.parse_args(argv)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.version):
         parser.error("invalid release version")
@@ -359,7 +368,10 @@ def main(argv=None):
     with tempfile.TemporaryDirectory(prefix=".package-", dir=dist) as temporary:
         stage = Path(temporary) / name
         stage.mkdir()
-        build_runtime(stage, args.version, checkout)
+        if args.no_python:
+            stage_runtime(stage, args.version, checkout)
+        else:
+            build_runtime(stage, args.version, checkout)
         temporary_archive = Path(temporary) / archive.name
         with tarfile.open(temporary_archive, "w:gz") as release:
             release.add(stage, arcname=name)
@@ -370,6 +382,12 @@ def main(argv=None):
         sidecar.write_text(checksum + "\n")
         temporary_archive.replace(archive)
         sidecar.replace(dist / sidecar.name)
+    if args.no_python:
+        print(
+            f"Built {archive} without a Python runtime; no Homebrew formula "
+            "was written."
+        )
+        return
     url = (
         args.url
         or f"https://github.com/{REPOSITORY}/releases/download/{args.version}/{archive.name}"
