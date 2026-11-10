@@ -131,8 +131,8 @@ void Engine::submit(EngineRequest value) {
        value.replayTailTokens < value.generationPromptTokens ||
        requestState.promptTokens - value.replayTailTokens < KvCache::pageTokens)) {
     throw std::invalid_argument(
-        "replay tail must leave a prompt page and start at or before the "
-        "generation prompt");
+        "replay_tail_tokens must leave a prompt page and start at or before "
+        "the generation prompt");
   }
   requestState.outputLimit = value.maxNewTokens;
   requestState.request = std::move(value);
@@ -1215,25 +1215,34 @@ DraftContextPlan Engine::configureDraftStatePlan(Request &active,
                                    ? requested
                                    : promptReplayBoundary(active);
   active.replayPublicationTokens = publication;
-  const uint32_t latestReplayBoundary = replayStateBoundary(active);
+  // One ceiling owns what this request's plan may publish: the requested page
+  // while it is ahead of the resumed state, and the replay state's page when
+  // the requested page is clamped, so the plan and the guard cannot disagree.
+  const uint32_t ceiling = hasRequestedBoundary ? publication
+                                                : replayStateBoundary(active);
+  active.replayCeilingTokens = ceiling;
   // Planned before prefill, as arbitrary chunk ends do not carry a complete draft state.
+  // A request that named its own boundary publishes that page and no other,
+  // including when it resumed past the generation prompt's page: its history's
+  // replay boundary is not the page it asked to publish.
   for (const uint32_t checkpoint : plannedCheckpoints(
-           stateBoundary, latestReplayBoundary, config_.prefillCheckpointTokens)) {
+           stateBoundary, ceiling, config_.prefillCheckpointTokens)) {
     addStateBoundary(active, stateBoundary, checkpoint, true, true);
   }
   if (junctionBoundary >= stateBoundary + kMinimumJunctionGain)
     addStateBoundary(active, stateBoundary, junctionBoundary, false, true);
   if (const uint32_t head = headBoundary(active); head > stateBoundary)
     addStateBoundary(active, stateBoundary, head, false, true);
-  addStateBoundary(active, stateBoundary, latestReplayBoundary,
-                   latestReplayBoundary != publication, true);
-  // A resumed lane below its prompt's replay point lost that state; it
-  // rebuilds the one its conversation's next turn resumes from on the way.
-  // A request that named its own boundary publishes that page alone, not the
-  // generation prompt's page as a second state.
-  if (!hasRequestedBoundary)
+  if (hasRequestedBoundary) {
+    addStateBoundary(active, stateBoundary, publication, false, true);
+  } else {
+    addStateBoundary(active, stateBoundary, ceiling,
+                     ceiling != promptReplayBoundary(active), true);
+    // A resumed lane below its prompt's replay point lost that state; it
+    // rebuilds the one its conversation's next turn resumes from on the way.
     addStateBoundary(active, stateBoundary, promptReplayBoundary(active), false,
                      true);
+  }
 
   static_cast<void>(addSharedPrefillBoundaries(active, stateBoundary, true));
   return pendingDraftStatePlan(active, stateBoundary);
@@ -1241,7 +1250,9 @@ DraftContextPlan Engine::configureDraftStatePlan(Request &active,
 
 bool Engine::addStateBoundary(Request &active, uint32_t after, uint32_t tokens,
                               bool disposable, bool completeAfter) {
-  if (tokens <= after || tokens > replayStateBoundary(active))
+  // A state past the boundary this plan may publish would lie inside a prompt
+  // or history the request does not share.
+  if (tokens <= after || tokens > active.replayCeilingTokens)
     return false;
   const auto remaining = active.stateBoundaries.begin() + active.stateBoundaryCursor;
   const auto found = std::lower_bound(
@@ -1287,7 +1298,7 @@ DraftContextPlan Engine::pendingDraftStatePlan(const Request &active,
 void Engine::discardPendingStateBoundaries(Request &active) noexcept {
   active.stateBoundaries.clear();
   active.stateBoundaryCursor = 0;
-  active.replayPublicationTokens = 0;
+  active.replayCeilingTokens = active.replayPublicationTokens = 0;
 }
 
 bool Engine::checkpointShared(const Request &active) const {

@@ -625,34 +625,96 @@ TEST(RequestedReplayTailPublishesItsPage) {
   require(events.starts == std::vector<uint32_t>{0, 32},
           "the retry did not resume from the requested page");
   EngineRequest pageTooSmall = request(3, std::vector<uint32_t>(64, 9));
-  pageTooSmall.replayTailTokens = 64;
+  pageTooSmall.replayTailTokens = 40;
   rejects([&] { engine.submit(std::move(pageTooSmall)); },
-          "replay tail", "an out-of-range replay tail was accepted");
+          "replay_tail_tokens", "a page-zero replay tail was accepted");
+  EngineRequest beyondPrompt = request(4, std::vector<uint32_t>(64, 9));
+  beyondPrompt.replayTailTokens = 64;
+  rejects([&] { engine.submit(std::move(beyondPrompt)); },
+          "replay_tail_tokens", "an out-of-range replay tail was accepted");
 }
 
-// A requested page a request resumed at or past is ignored in favour of the
-// generation prompt's page: the request keeps the state it already restored.
-TEST(RequestedBoundaryIsClampedToTheResumedState) {
-  test::EngineHarness h({.pages = 32});
+// A request whose requested page is at or below the state it resumed at
+// keeps the generation prompt's page: the clamp is the default path, not a
+// replacement of the resumed state.
+TEST(RequestedBoundaryAtOrBelowResumeKeepsTheDefaultPage) {
+  test::EngineHarness h({.pages = 64});
   engine::Cache &resources = h.cache;
   engine::Engine &engine = h.engine;
   std::vector<uint32_t> prompt(100);
   std::iota(prompt.begin(), prompt.end(), 1);
   EngineRequest first = request(1, prompt);
   first.generationPromptTokens = 7;
+  first.replayTailTokens = 37;
   engine.submit(std::move(first));
   h.runUntilIdle();
-  require(resources.lookup(prompt, {}).resumeBoundary() == 64,
-          "the default replay page was not published");
+  require(resources.lookup(prompt, {}).resumeBoundary() == 32,
+          "the requested replay page was not published");
   EngineRequest second = request(2, prompt);
   second.generationPromptTokens = 7;
   second.replayTailTokens = 37;
   engine.submit(std::move(second));
   h.runUntilIdle();
   require(resources.lookup(prompt, {}).resumeBoundary() == 64 &&
-              engine.snapshot().resources.stateCache.entries == 1 &&
-              engine.snapshot().replayStatePublications == 1,
-          "a requested page below the resumed state replaced it");
+              engine.snapshot().resources.stateCache.entries == 2 &&
+              engine.snapshot().replayStatePublications == 2,
+          "a requested page below the resumed state did not keep the default page");
+}
+
+// A requested page is planned and published even when the prompt has generated
+// history: the resumed state's own page is not the requested publication.
+TEST(RequestedPageSurvivesResumedGeneratedHistory) {
+  test::EngineHarness h({.pages = 64});
+  engine::Cache &resources = h.cache;
+  engine::Engine &engine = h.engine;
+  std::vector<uint32_t> prompt(100);
+  std::iota(prompt.begin(), prompt.end(), 1);
+  EngineRequest first = request(1, prompt);
+  first.generationPromptTokens = 7;
+  first.replayTailTokens = 37;
+  engine.submit(std::move(first));
+  h.runUntilIdle();
+  require(resources.lookup(prompt, {}).resumeBoundary() == 32,
+          "the requested replay page was not published");
+  // The same prompt with a shorter tail asks for page 64; it resumes at 32,
+  // then must publish 64 for the next request.
+  EngineRequest second = request(2, prompt);
+  second.generationPromptTokens = 7;
+  second.replayTailTokens = 20;
+  engine.submit(std::move(second));
+  h.runUntilIdle();
+  require(resources.lookup(prompt, {}).resumeBoundary() == 64 &&
+              engine.snapshot().replayStatePublications == 2,
+          "the requested page was not planned after the resumed state");
+  EngineRequest third = request(3, prompt);
+  third.generationPromptTokens = 7;
+  third.replayTailTokens = 20;
+  engine.submit(std::move(third));
+  h.runUntilIdle();
+  require(resources.lookup(prompt, {}).resumeBoundary() == 64 &&
+              engine.snapshot().replayStatePublications == 2,
+          "a later request did not resume the requested page");
+}
+
+// N=10 asks for the page before the last ten prompt tokens, at every length.
+TEST(RequestedReplayTailPagesForSeveralLengths) {
+  for (const uint32_t length : {98u, 100u, 132u, 165u, 230u}) {
+    test::EngineHarness h({.pages = 64});
+    engine::Cache &resources = h.cache;
+    engine::Engine &engine = h.engine;
+    std::vector<uint32_t> prompt(length);
+    std::iota(prompt.begin(), prompt.end(), 1);
+    EngineRequest value = request(1, prompt);
+    // Two generation-prompt tokens leave a later page than the tail asks for
+    // at every length: ignoring the tail cannot pass.
+    value.generationPromptTokens = 2;
+    value.replayTailTokens = 10;
+    engine.submit(std::move(value));
+    h.runUntilIdle();
+    const uint32_t expected = (length - 10) / 32 * 32;
+    require(resources.lookup(prompt, {}).resumeBoundary() == expected,
+            "a requested ten-token tail did not publish the opening page");
+  }
 }
 
 // A next turn that renders the generation prompt differently resumes only from a replay state before it.
@@ -792,6 +854,61 @@ TEST(PreemptedReplyKeepsItsDeepestState) {
     engine.cancel(id, 0.0);
   h.tickUntilIdle(now);
   require(events.starts.back() == 128, "the next turn did not resume at the reply's deepest state");
+}
+
+// A request whose requested replay tail is clamped when it resumes plans the
+// same states as the same request without one: the plan's ceiling is the
+// replay state's page, not the generation prompt's page.
+TEST(ClampedReplayTailKeepsTheDefaultPlan) {
+  struct Run {
+    std::vector<std::pair<uint32_t, int>> boundaries;
+    uint32_t resumedAt = 0;
+    uint32_t nextStart = 0;
+  };
+  auto run = [](bool withTail) {
+    test::EngineHarness h({.pages = 512});
+    Executor &executor = h.model;
+    Events &events = h.events;
+    engine::Engine &engine = h.engine;
+    executor.decodeFinishes = false;
+    double now = 1;
+    std::vector<uint32_t> prompt(60);
+    std::iota(prompt.begin(), prompt.end(), 1);
+    fillOtherLanes(engine);
+    EngineRequest turn = conversationTurn(1, prompt, 80);
+    // The requested page, 32, is the resumed state on the preempted reply's
+    // return, so the tail is clamped and the replay state's page is planned.
+    if (withTail)
+      turn.replayTailTokens = 20;
+    engine.submit(std::move(turn));
+    h.tickUntil(now, "decode did not capture the page its KV ended at",
+                [&] { return capturedAt(h.model, 1, 128); });
+    EngineRequest arriving = request(5, std::vector<uint32_t>(9, 5));
+    arriving.priority = RequestPriority::Foreground;
+    engine.submit(std::move(arriving));
+    h.tickUntil(now, "the turn did not complete", [&] { return events.usage.contains(1); });
+    Run result;
+    result.resumedAt = executor.restored;
+    for (const DraftBoundaryPlan &boundary : executor.plans.at(1).boundaries)
+      result.boundaries.emplace_back(boundary.boundary, static_cast<int>(boundary.captureBegin));
+    engine.submit(conversationTurn(2, nextTurn(prompt, 80), 1));
+    h.tickUntil(now, "the next turn did not complete", [&] { return events.usage.contains(2); });
+    result.nextStart = events.starts.back();
+    for (uint64_t id = 5; id <= 13; ++id)
+      engine.cancel(id, 0.0);
+    h.tickUntil(now, "the requests did not end", [&] { return idle(engine); });
+    return result;
+  };
+  const Run plain = run(false);
+  const Run tailed = run(true);
+  require(!plain.boundaries.empty() && plain.boundaries.back().first == 128,
+          "the control plan did not reach the reply's replay state");
+  require(plain.resumedAt == 32 && tailed.resumedAt == 32,
+          "the replies did not resume from the prompt's replay point");
+  require(plain.nextStart == 128 && tailed.nextStart == 128,
+          "the next turns did not resume at the replies' deepest states");
+  require(tailed.boundaries == plain.boundaries,
+          "a clamped replay tail planned different boundaries");
 }
 
 // A preempted reply's checkpoint is as opportunistic as a running one's: reclaim drops it rather than write it.

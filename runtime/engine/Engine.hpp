@@ -291,6 +291,8 @@ private:
     // the generation prompt's page when it requests none or the requested page
     // is at or below the state it resumed from.
     uint32_t replayPublicationTokens = 0;
+    // The page its state plan may publish (configureDraftStatePlan).
+    uint32_t replayCeilingTokens = 0;
     // The end of the blocks it restored or published; a resume's past it are another request's.
     uint32_t publishedTokens = 0;
     // In blocks that other requests computed: those its next command will read, then those already read.
