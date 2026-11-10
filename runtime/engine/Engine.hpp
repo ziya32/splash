@@ -442,6 +442,8 @@ private:
     // the generation prompt's page when it requests none or the requested page
     // is at or below the state it resumed from.
     uint32_t replayPublicationTokens = 0;
+    // The page its state plan may publish (configureDraftStatePlan).
+    uint32_t replayCeilingTokens = 0;
     // The blocks it restored or published in any residency end at this
     // token. A resume after a suspension counts the blocks it restores past
     // them as KV another request computed (completeAdmission). The blocks
