@@ -126,6 +126,14 @@ void Engine::submit(EngineRequest value) {
   requestState.exactTokens = std::move(value.prompt);
   requestState.promptTokens = static_cast<uint32_t>(requestState.exactTokens.size());
   requestState.replayTokens = requestState.promptTokens;
+  if (value.replayTailTokens != 0 &&
+      (value.replayTailTokens >= requestState.promptTokens ||
+       value.replayTailTokens < value.generationPromptTokens ||
+       requestState.promptTokens - value.replayTailTokens < KvCache::pageTokens)) {
+    throw std::invalid_argument(
+        "replay tail must leave a prompt page and start at or before the "
+        "generation prompt");
+  }
   requestState.outputLimit = value.maxNewTokens;
   requestState.request = std::move(value);
   Request &stored =
@@ -808,10 +816,25 @@ bool Engine::admitQueued(double now, std::vector<PrefillAdmission> &waiting) {
   return false;
 }
 
+uint32_t Engine::requestedReplayBoundary(const Request &active) noexcept {
+  const uint32_t tail = active.request.replayTailTokens;
+  if (tail == 0 || tail >= active.promptTokens ||
+      tail < active.request.generationPromptTokens)
+    return 0;
+  return (active.promptTokens - tail) / KvCache::pageTokens *
+         KvCache::pageTokens;
+}
+
+uint32_t Engine::replayPublicationBoundary(const Request &active) noexcept {
+  return active.replayPublicationTokens != 0
+             ? active.replayPublicationTokens
+             : promptReplayBoundary(active);
+}
+
 uint32_t Engine::replayStateBoundary(const Request &active) noexcept {
   // A later request may not share the generation prompt.
   if (active.replayTokens == active.promptTokens)
-    return promptReplayBoundary(active);
+    return replayPublicationBoundary(active);
   return (active.replayTokens - 1) / KvCache::pageTokens * KvCache::pageTokens;
 }
 
@@ -825,7 +848,7 @@ uint32_t Engine::headBoundary(const Request &active) noexcept {
 }
 
 bool Engine::isReplayPoint(const Request &active, Request::StateBoundary boundary) noexcept {
-  return !boundary.disposable && boundary.tokens == promptReplayBoundary(active);
+  return !boundary.disposable && boundary.tokens == replayPublicationBoundary(active);
 }
 
 bool Engine::keepsCheckpoint(const Request &active, Request::StateBoundary boundary) noexcept {
@@ -1080,7 +1103,7 @@ void Engine::completeAdmission(Request &active, CacheLookup &lookup,
     active.unprovenState = lookup.state->kvBlock();
     active.latestCheckpoint = cache_.checkpointState(lookup.state->kvBlock());
     // A restored replay point already is the ordinary state the lane needs.
-    if (resumeBoundary == promptReplayBoundary(active)) {
+    if (resumeBoundary == replayPublicationBoundary(active)) {
       if (active.latestCheckpoint) {
         if (cache_.reuseStoredState(active.latestCheckpoint.kvBlock))
           ++counters_.deduplicatedStatePublications;
@@ -1186,6 +1209,12 @@ DraftContextPlan Engine::configureDraftStatePlan(Request &active,
   if (!active.stateBoundaries.empty() || active.stateBoundaryCursor != 0) {
     throw std::logic_error("request already has a composite-state plan");
   }
+  const uint32_t requested = requestedReplayBoundary(active);
+  const bool hasRequestedBoundary = requested > stateBoundary;
+  const uint32_t publication = hasRequestedBoundary
+                                   ? requested
+                                   : promptReplayBoundary(active);
+  active.replayPublicationTokens = publication;
   const uint32_t latestReplayBoundary = replayStateBoundary(active);
   // Planned before prefill, as arbitrary chunk ends do not carry a complete draft state.
   for (const uint32_t checkpoint : plannedCheckpoints(
@@ -1197,9 +1226,14 @@ DraftContextPlan Engine::configureDraftStatePlan(Request &active,
   if (const uint32_t head = headBoundary(active); head > stateBoundary)
     addStateBoundary(active, stateBoundary, head, false, true);
   addStateBoundary(active, stateBoundary, latestReplayBoundary,
-                   latestReplayBoundary != promptReplayBoundary(active), true);
-  // A resumed lane that lost its prompt's replay point rebuilds it for the conversation's next turn.
-  addStateBoundary(active, stateBoundary, promptReplayBoundary(active), false, true);
+                   latestReplayBoundary != publication, true);
+  // A resumed lane below its prompt's replay point lost that state; it
+  // rebuilds the one its conversation's next turn resumes from on the way.
+  // A request that named its own boundary publishes that page alone, not the
+  // generation prompt's page as a second state.
+  if (!hasRequestedBoundary)
+    addStateBoundary(active, stateBoundary, promptReplayBoundary(active), false,
+                     true);
 
   static_cast<void>(addSharedPrefillBoundaries(active, stateBoundary, true));
   return pendingDraftStatePlan(active, stateBoundary);
@@ -1253,6 +1287,7 @@ DraftContextPlan Engine::pendingDraftStatePlan(const Request &active,
 void Engine::discardPendingStateBoundaries(Request &active) noexcept {
   active.stateBoundaries.clear();
   active.stateBoundaryCursor = 0;
+  active.replayPublicationTokens = 0;
 }
 
 bool Engine::checkpointShared(const Request &active) const {

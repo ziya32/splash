@@ -287,6 +287,10 @@ private:
     uint32_t reportedPromptTokens = 0;
     uint32_t replayTokens = 0;
     std::optional<uint32_t> suspendedAt;  // the deepest completedTokens at any suspension; it replays up to there
+    // The replay state this request publishes: the requested tail's page, or
+    // the generation prompt's page when it requests none or the requested page
+    // is at or below the state it resumed from.
+    uint32_t replayPublicationTokens = 0;
     // The end of the blocks it restored or published; a resume's past it are another request's.
     uint32_t publishedTokens = 0;
     // In blocks that other requests computed: those its next command will read, then those already read.
@@ -482,6 +486,13 @@ private:
   // Leaves out the generation prompt, which a later request may not share.
   [[nodiscard]] static uint32_t
   promptReplayBoundary(const Request &request) noexcept;
+  // The page a request's replayTailTokens names, or 0 when it names none.
+  [[nodiscard]] static uint32_t
+  requestedReplayBoundary(const Request &request) noexcept;
+  // The replay state the request publishes: its requested page, or the
+  // generation prompt's page when it requests none or resumes at or past it.
+  [[nodiscard]] static uint32_t
+  replayPublicationBoundary(const Request &request) noexcept;
   [[nodiscard]] static uint32_t headBoundary(const Request &request) noexcept;
   // The state at the prompt's replay boundary, from which the next turn resumes.
   [[nodiscard]] static bool isReplayPoint(const Request &request, Request::StateBoundary boundary) noexcept;

@@ -196,6 +196,9 @@ class Job:
     score_tokens: tuple = ()
     # Trailing prompt tokens that are the template's generation prompt; zero when unknown.
     generation_prompt_tokens: int = 0
+    # When non-zero, publish the replay state at the last whole page before the
+    # last this many prompt tokens instead of before the generation prompt.
+    replay_tail_tokens: int = 0
     # Where the system prompt and tools end; zero without them.
     head_tokens: int = 0
     # How a tool call opens, where the reply may hold one.
@@ -1015,6 +1018,7 @@ class NativeBackend:
             score_tokens=job.score_tokens,
             generation_prompt_tokens=job.generation_prompt_tokens,
             flags=flags,
+            replay_tail_tokens=job.replay_tail_tokens,
             cache_salt=job.cache_salt,
             thinking_budget=budget,
             head_tokens=job.head_tokens,

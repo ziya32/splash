@@ -43,7 +43,7 @@ _MAGIC = b"SPLH"
 _HEADER = struct.Struct("<4sHHQ")
 # Replay can update the integer deadlines without decoding sampling floats.
 _REQUEST_HEAD = struct.Struct("<QBBQQ")
-_REQUEST = struct.Struct(_REQUEST_HEAD.format + "IIIffIffffQIIIQQIIIIIIIIII")
+_REQUEST = struct.Struct(_REQUEST_HEAD.format + "IIIffIffffQIIIQQIIIIIIIIIII")
 _IMAGE_SPAN = struct.Struct("<IIIIIIQQ")
 # Cancel and Stop: one request id.
 _REQUEST_END = struct.Struct("<Q")
@@ -81,7 +81,7 @@ assert (
     and sys.byteorder == "little"
 )
 assert _HEADER.size == FRAME_HEADER_BYTES
-assert _REQUEST.size == 142
+assert _REQUEST.size == 146
 assert _IMAGE_SPAN.size == 40
 assert _READY.size == 21
 assert _START.size == 27
@@ -332,6 +332,10 @@ class RequestFrame:
     head_tokens: int = 0
     # The engine keeps the reply's state before its first call.
     call_opening: tuple[int, ...] = call_opening()
+    # When non-zero, publish the replay state at the last whole page before the
+    # last this many prompt tokens, instead of before the generation prompt.
+    # Zero takes the generation prompt's page.
+    replay_tail_tokens: int = 0
 
 
 @dataclass(slots=True, frozen=True)
@@ -807,6 +811,7 @@ def _request_frame(request: RequestFrame) -> bytearray:
         request.head_tokens,
         len(start),
         *request.call_opening,
+        request.replay_tail_tokens,
     )
     for index, span in enumerate(spans):
         _IMAGE_SPAN.pack_into(

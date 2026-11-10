@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from dev.tests.server_fixtures import (
     FakeRuntime,
+    FakeTokenizer,
     HarnessTestCase,
     Plan,
     chat_body,
@@ -12,6 +13,26 @@ from dev.tests.server_fixtures import (
     responses_body,
 )
 from server.chat_format import QWEN
+
+
+class LongPromptTokenizer(FakeTokenizer):
+    """A 200-token prompt, longer than a page, that ends with a two-token
+    generation prompt, so a requested replay tail leaves a whole page."""
+
+    GENERATION_PROMPT = "<|im_start|>assistant\n<think>\n"
+
+    def apply_chat_template(self, messages, **kwargs):
+        rendered = "x" * 100
+        if kwargs.get("add_generation_prompt"):
+            rendered += self.GENERATION_PROMPT
+        return (
+            rendered if kwargs.get("tokenize") is False else self(rendered)["input_ids"]
+        )
+
+    def __call__(self, text, **kwargs):
+        if text == self.GENERATION_PROMPT:
+            return {"input_ids": [1001, 1002]}
+        return {"input_ids": [1000] * 198 + [1001, 1002]}
 
 
 class ChatCompletionTests(HarnessTestCase):
@@ -168,6 +189,73 @@ class ChatCompletionTests(HarnessTestCase):
         self.assertEqual(response["choices"][0]["finish_reason"], "stop")
         self.assertEqual(response["usage"]["completion_tokens"], 2)
         self.assertEqual((runtime.stop_count, runtime.cancel_count), (1, 0))
+
+    def test_replay_tail_is_validated_and_reaches_the_engine(self):
+        # The row validates malformed and page-zero values and refuses a raw
+        # completion; the route test proves the field reaches the engine.
+        short = self.harness(FakeRuntime(Plan([[1]])))
+        status, _, payload = short.request(
+            "POST", "/v1/chat/completions", chat_body(replay_tail_tokens="ten")
+        )
+        self.assertEqual(status, 400)
+        self.assertIn(b"replay_tail_tokens", payload)
+        status, _, payload = short.request(
+            "POST", "/v1/chat/completions", chat_body(replay_tail_tokens=10)
+        )
+        self.assertEqual(status, 400)
+        self.assertIn(b"replay_tail_tokens", payload)
+
+        # A raw text completion has no generation prompt and refuses it.
+        runtime = FakeRuntime(Plan([[1]]))
+        long = self.harness(runtime, max_context=4096)
+        status, _, payload = long.request(
+            "POST",
+            "/v1/completions",
+            {
+                "model": "test-model",
+                "prompt": "hi",
+                "max_tokens": 1,
+                "replay_tail_tokens": 10,
+            },
+        )
+        self.assertEqual(status, 400)
+        self.assertIn(b"replay_tail_tokens", payload)
+
+    def test_replay_tail_must_leave_a_page_and_start_at_the_generation_prompt(self):
+        # A 200-token prompt ends with a two-token generation prompt; a tail
+        # below it, past the last full page or at the prompt's end is refused.
+        for tail in (1, 169, 200):
+            with self.subTest(tail=tail):
+                runtime = FakeRuntime(Plan([[1]]))
+                harness = self.harness(
+                    runtime, tokenizer=LongPromptTokenizer(), max_context=4096
+                )
+                status, _, payload = harness.request(
+                    "POST",
+                    "/v1/chat/completions",
+                    chat_body(replay_tail_tokens=tail),
+                )
+                self.assertEqual(status, 400, payload)
+                self.assertIn(b"replay_tail_tokens", payload)
+                self.assertEqual(runtime.requests, [])
+        # Zero, the generation-prompt boundary and the largest valid tail leave
+        # a whole page and are accepted.
+        for tail in (0, 2, 168):
+            with self.subTest(tail=tail):
+                runtime = FakeRuntime(Plan([[1]]))
+                harness = self.harness(
+                    runtime, tokenizer=LongPromptTokenizer(), max_context=4096
+                )
+                status, _, payload = harness.request(
+                    "POST",
+                    "/v1/chat/completions",
+                    chat_body(replay_tail_tokens=tail),
+                )
+                self.assertEqual(status, 200, payload)
+                self.assertEqual(
+                    [request.frame.replay_tail_tokens for request in runtime.requests],
+                    [tail],
+                )
 
     def test_usage_counts_only_tokens_before_the_thinking_delimiter(self):
         # The fake vocabulary's </think> is token 26.

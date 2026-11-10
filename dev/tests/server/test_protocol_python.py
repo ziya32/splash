@@ -43,6 +43,7 @@ REQUEST_FIELDS = (
     "head_tokens",
     "thinking_start_count",
     *(f"call_opening_{at}" for at in range(5)),
+    "replay_tail_tokens",
 )
 assert len(REQUEST_FIELDS) == len(p._REQUEST.format) - 1
 OFFSET = dict(
@@ -642,6 +643,17 @@ class ProtocolPythonTests(unittest.TestCase):
                     )
                     self.assertEqual(len(encoded) + 16, len(wire))
                 self.assertEqual(decode_client(encoded), request)
+
+    def test_replay_tail_tokens_follow_upstream_s_request_fields(self):
+        request = replace(example_request(), replay_tail_tokens=37)
+        wire = p.serialize_message(request)
+        self.assertEqual(
+            struct.unpack_from(
+                "<I", wire, p.FRAME_HEADER_BYTES + OFFSET["replay_tail_tokens"]
+            )[0],
+            request.replay_tail_tokens,
+        )
+        self.assertEqual(decode_client(wire), request)
 
     def test_a_value_its_field_cannot_hold_is_the_request_s_error(self):
         # Whether a value it holds may be asked, the engine checks (protocol_test.cpp).

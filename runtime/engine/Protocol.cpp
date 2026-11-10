@@ -298,6 +298,13 @@ std::optional<ProtocolIssue> validateRequest(const RequestFrame &request,
   if (request.headTokens >= request.promptTokens.size()) {
     return invalid(IssueCode::InvalidCount, "head must leave a prompt token");
   }
+  if (request.replayTailTokens != 0 &&
+      (request.replayTailTokens >= request.promptTokens.size() ||
+       request.replayTailTokens < request.generationPromptTokens)) {
+    return invalid(IssueCode::InvalidCount,
+                   "replay tail must leave a prompt page and start at or "
+                   "before the generation prompt");
+  }
   if (scoring) {
     if (!request.imageSpans.empty()) {
       return invalid(IssueCode::InvalidCount,
@@ -774,7 +781,10 @@ ProtocolResult<ClientMessage> decodeRequest(std::vector<uint8_t> &&payload,
       !reader.u32(thinkingEndCount) || !reader.u32(thinking.alsoEnds) ||
       !reader.u32(request.headTokens) ||
       !reader.u32(thinkingStartCount) || !reader.u32(request.callOpening.tag) ||
-      !std::ranges::all_of(request.callOpening.mark, [&](uint32_t &token) { return reader.u32(token); })) {
+      !std::ranges::all_of(request.callOpening.mark, [&](uint32_t &token) {
+        return reader.u32(token);
+      }) ||
+      !reader.u32(request.replayTailTokens)) {
     return failure<ClientMessage>(
         makeIssue(FailureClass::ProtocolFatal, IssueCode::InvalidPayloadLength,
                   0, "request fixed payload is truncated"));

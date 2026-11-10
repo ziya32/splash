@@ -143,12 +143,13 @@ validateLimits(const ProtocolLimits &limits);
 //  114 u32 headTokens
 //  118 u32 thinking start token count, zero without a self-opening budget
 //  122 callOpening: u32 tag, 4 u32 mark
+//  142 u32 replayTailTokens
 // then the prompt tokens, the 40-byte image spans (u32 offset, tokens, grid
 // height and width in patches, content height and width in pixels, u64 digest
 // low and high halves), the score tokens, the thinking end tokens, the
 // thinking start tokens and, with kSpanFramesFlag, a u32 frame count for each
 // image span, which holds one frame without it.
-inline constexpr uint64_t kRequestFixedBytes = 142;
+inline constexpr uint64_t kRequestFixedBytes = 146;
 inline constexpr uint32_t kNoThinkingBudget = 0xFFFFFFFFU;
 // An end holds at least one token. Only a model that opens its thinking itself has a start.
 inline constexpr uint32_t kMaximumThinkingEndTokens = 64;
@@ -185,6 +186,10 @@ struct RequestFrame {
   // Where the prompt's head (a system prompt and tools) ends, before the prompt's end; zero without one.
   uint32_t headTokens = 0;
   engine::CallOpening callOpening;
+  // When non-zero, the replay state is published at the last whole page before
+  // the last this many prompt tokens, instead of before the generation prompt;
+  // zero takes the generation prompt's page.
+  uint32_t replayTailTokens = 0;
   // RequestFlag bits and kReturnProgressFlag.
   uint32_t flags = 0;
   // The request's cache_salt as the server hashed it; zero without one.

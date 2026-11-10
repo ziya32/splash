@@ -73,6 +73,9 @@ struct EngineRequest final {
   // Where the system prompt and tools end, which other conversations may share. Zero when there is none.
   uint32_t headTokens = 0;
   CallOpening callOpening;
+  // When non-zero, publish the replay state at the last whole page before the
+  // last this many prompt tokens. Zero uses generationPromptTokens's page.
+  uint32_t replayTailTokens = 0;
   std::vector<ImageSpan> images;
   // Of the images whose pixels are not omitted, in span order.
   std::vector<uint8_t> imagePixels;
