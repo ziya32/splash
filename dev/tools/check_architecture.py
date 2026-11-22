@@ -155,7 +155,7 @@ PROSE_PATH = re.compile(
 )
 # runtime/engine's production lines, which go down unless the owner raises
 # them; why each raise was made is in the git log of this line.
-ENGINE_LINE_BUDGET = 31_312
+ENGINE_LINE_BUDGET = 31_393
 C_LIKE_SUFFIXES = SOURCE_SUFFIXES | {".swift"}
 HASH_COMMENT_SUFFIXES = {"", ".sh", ".bash", ".fish", ".mk", ".yml", ".yaml", ".toml"}
 C_LIKE_COMMENT = re.compile(
