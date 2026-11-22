@@ -455,8 +455,11 @@ NOTE_ALLOWANCE: dict[str, int] = {
 # (model::ModelMemoryPlan::holdShardedSelection). 35,611 adds 11 for
 # --ple-file-cache, off unless given, which lets a streamed MLX table read its
 # scales and biases through the file cache while the host has room for them
-# (RuntimeResourcesConfig::pleFileCache).
-ENGINE_LINE_BUDGET = 35_611
+# (RuntimeResourcesConfig::pleFileCache). The requested replay tail adds 78:
+# the field in the frame and the engine request, the page its plan publishes,
+# that page classified as the replay point and its place among the states that
+# keep a lane's checkpoint.
+ENGINE_LINE_BUDGET = 35_689
 C_LIKE_SUFFIXES = SOURCE_SUFFIXES | {".swift"}
 HASH_COMMENT_SUFFIXES = {"", ".sh", ".bash", ".fish", ".mk", ".yml", ".yaml", ".toml"}
 C_LIKE_COMMENT = re.compile(
