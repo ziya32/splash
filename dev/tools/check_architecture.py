@@ -406,8 +406,11 @@ NOTE_ALLOWANCE: dict[str, int] = {
 # request is scheduled at in its snapshot, which engine-sim's release guard
 # reads. 35,196 adds 21, raised by the owner on 2026-12-03, for the hot block
 # cache's automatic target, which grows into the readers' memory the history
-# staging already sets aside (planParts' growHotTarget).
-ENGINE_LINE_BUDGET = 35_196
+# staging already sets aside (planParts' growHotTarget). The requested replay
+# tail adds 78: the field in the frame and the engine request, the page its
+# plan publishes, that page classified as the replay point and its place among
+# the states that keep a lane's checkpoint.
+ENGINE_LINE_BUDGET = 35_274
 C_LIKE_SUFFIXES = SOURCE_SUFFIXES | {".swift"}
 HASH_COMMENT_SUFFIXES = {"", ".sh", ".bash", ".fish", ".mk", ".yml", ".yaml", ".toml"}
 C_LIKE_COMMENT = re.compile(
