@@ -411,8 +411,11 @@ NOTE_ALLOWANCE: dict[str, int] = {
 # model's inspection applies (model::withLoopAdapter). 35,206 adds 5 for a
 # lane free to run, which keeps no retry time (Engine::tick). 35,212 adds 6 for
 # a lane's window-part read that has not started when a failed read poisons
-# its block, which fails with it (Cache::pollTierTransfers).
-ENGINE_LINE_BUDGET = 35_212
+# its block, which fails with it (Cache::pollTierTransfers). The requested
+# replay tail adds 78: the field in the frame and the engine request, the page
+# its plan publishes, that page classified as the replay point and its place
+# among the states that keep a lane's checkpoint.
+ENGINE_LINE_BUDGET = 35_290
 C_LIKE_SUFFIXES = SOURCE_SUFFIXES | {".swift"}
 HASH_COMMENT_SUFFIXES = {"", ".sh", ".bash", ".fish", ".mk", ".yml", ".yaml", ".toml"}
 C_LIKE_COMMENT = re.compile(
