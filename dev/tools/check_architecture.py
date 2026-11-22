@@ -390,8 +390,11 @@ NOTE_ALLOWANCE: dict[str, int] = {
 # that creates the decode pipelines of the lane counts memory kept from their
 # warmup, with no step run, so that such a count's first cycle compiles
 # nothing while its requests wait (Bootstrap.mm, RuntimeModel::
-# prepareDecodeBatch).
-ENGINE_LINE_BUDGET = 35_122
+# prepareDecodeBatch). The requested replay tail adds 78: the field in
+# the frame and the engine request, the page its plan publishes, that page
+# classified as the replay point and its place among the states that keep
+# a lane's checkpoint.
+ENGINE_LINE_BUDGET = 35_200
 C_LIKE_SUFFIXES = SOURCE_SUFFIXES | {".swift"}
 HASH_COMMENT_SUFFIXES = {"", ".sh", ".bash", ".fish", ".mk", ".yml", ".yaml", ".toml"}
 C_LIKE_COMMENT = re.compile(
