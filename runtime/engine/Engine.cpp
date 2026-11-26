@@ -1345,9 +1345,9 @@ DraftContextPlan Engine::configureDraftStatePlan(Request &active,
   // Plan draft windows before prefill; arbitrary chunk ends do not carry a
   // complete draft state, the point the lane resumes from does. Progress
   // points remain disposable after restoration. A request that named its own
-  // boundary publishes that page and no other, including when it resumed
-  // past the generation prompt's page: its history's replay boundary is not
-  // the page it asked to publish.
+  // boundary publishes that page and no other replay-state page, even when
+  // it resumed past the prompt's page; checkpoints, the head's state and
+  // junctions below still publish.
   for (const uint32_t checkpoint : plannedCheckpoints(
            stateBoundary, ceiling, config_.prefillCheckpointTokens)) {
     addStateBoundary(active, stateBoundary, checkpoint, true, true);
@@ -1376,8 +1376,8 @@ DraftContextPlan Engine::configureDraftStatePlan(Request &active,
 
 bool Engine::addStateBoundary(Request &active, uint32_t after, uint32_t tokens,
                               bool disposable, bool completeAfter) {
-  // A state past the boundary this plan may publish would lie inside a prompt
-  // or history the request does not share.
+  // A state past the boundary this plan may publish would lie inside a
+  // prompt or history the request does not share.
   if (tokens <= after || tokens > active.replayCeilingTokens)
     return false;
   const auto remaining = active.stateBoundaries.begin() + active.stateBoundaryCursor;
