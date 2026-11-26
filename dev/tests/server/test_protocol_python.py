@@ -1,5 +1,6 @@
 import itertools
 import random
+import re
 import struct
 import tracemalloc
 import unittest
@@ -147,6 +148,16 @@ def example_video_request():
     )
 
 
+def example_replay_tail_request():
+    """Ten trailing prompt tokens after a whole page: the wire's non-zero
+    replay tail."""
+    return replace(
+        example_request(),
+        prompt_tokens=array("I", range(42)),
+        replay_tail_tokens=10,
+    )
+
+
 def client_messages():
     return {
         "request": example_request(),
@@ -156,6 +167,7 @@ def client_messages():
         "request_ignore_eos": example_ignore_eos_request(),
         "request_progress": example_progress_request(),
         "request_video": example_video_request(),
+        "request_replay_tail": example_replay_tail_request(),
         "cancel": p.CancelFrame(91),
         # Mask row 1 forces two tokens after its path, row 2 one.
         "mask_response": p.MaskResponseFrame(
@@ -645,7 +657,7 @@ class ProtocolPythonTests(unittest.TestCase):
                 self.assertEqual(decode_client(encoded), request)
 
     def test_replay_tail_tokens_follow_upstream_s_request_fields(self):
-        request = replace(example_request(), replay_tail_tokens=37)
+        request = example_replay_tail_request()
         wire = p.serialize_message(request)
         self.assertEqual(
             struct.unpack_from(
@@ -654,6 +666,13 @@ class ProtocolPythonTests(unittest.TestCase):
             request.replay_tail_tokens,
         )
         self.assertEqual(decode_client(wire), request)
+
+    def test_page_tokens_is_the_engine_kv_block(self):
+        """The server's page size and the engine's KV block are one decision."""
+        header = (ROOT / "runtime/metal/abi/ExecutionGeometry.h").read_text()
+        match = re.search(r"#define\s+SPLASH_TARGET_KV_BLOCK_TOKENS\s+(\d+)u?", header)
+        self.assertIsNotNone(match)
+        self.assertEqual(p.PAGE_TOKENS, int(match.group(1)))
 
     def test_a_value_its_field_cannot_hold_is_the_request_s_error(self):
         # Whether a value it holds may be asked, the engine checks (protocol_test.cpp).
