@@ -273,6 +273,15 @@ const ProtocolLimits &limitsOf(std::string_view name) {
   return name == "request_video" ? kVideoLimits : kLimits;
 }
 
+RequestFrame exampleReplayTailRequest() {
+  RequestFrame request = exampleRequest();
+  request.promptTokens.resize(42);
+  for (uint32_t index = 0; index < request.promptTokens.size(); ++index)
+    request.promptTokens[index] = index;
+  request.replayTailTokens = 10;
+  return request;
+}
+
 const std::vector<std::pair<std::string, ClientMessage>> &clientMessages() {
   static const std::vector<std::pair<std::string, ClientMessage>> messages{
       {"request", exampleRequest()},
@@ -282,6 +291,7 @@ const std::vector<std::pair<std::string, ClientMessage>> &clientMessages() {
       {"request_ignore_eos", exampleIgnoreEosRequest()},
       {"request_progress", exampleProgressRequest()},
       {"request_video", exampleVideoRequest()},
+      {"request_replay_tail", exampleReplayTailRequest()},
       {"cancel", CancelFrame{91}},
       // Mask row 1 forces two tokens after its path, row 2 one.
       {"mask_response",
