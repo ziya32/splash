@@ -16,7 +16,7 @@ from dataclasses import dataclass, fields
 from enum import IntEnum, IntFlag
 from typing import TypeAlias
 
-PROTOCOL_VERSION = 20
+PROTOCOL_VERSION = 21
 # A frame is its header, the magic, the protocol version, the frame type and
 # the payload length, then the payload.
 FRAME_HEADER_BYTES = 16
@@ -56,6 +56,10 @@ MAX_FORCED_WORDS = 2 * (MAX_SIMULATION_TOKENS + 1) * MAX_SIMULATION_TOKENS
 # context bounds what the images take.
 MAX_IMAGE_SPANS = 1024
 MAX_MASK_WORDS = 1 << 20
+# Tokens in one KV page: runtime/metal/abi/ExecutionGeometry.h's
+# SPLASH_TARGET_KV_BLOCK_TOKENS, which the engine serves as
+# KvCache::pageTokens. A replay tail leaves at least this whole page.
+PAGE_TOKENS = 32
 
 _MAGIC = b"SPLH"
 _HEADER = struct.Struct("<4sHHQ")
@@ -989,7 +993,7 @@ def _validated_request(
         if replay_tail and (
             replay_tail >= len(prompt)
             or replay_tail < generation
-            or len(prompt) - replay_tail < 32
+            or len(prompt) - replay_tail < PAGE_TOKENS
         ):
             raise ValueError(
                 "replay_tail_tokens must leave a prompt page and start at or "
