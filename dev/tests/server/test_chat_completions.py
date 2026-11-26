@@ -7,6 +7,7 @@ from dev.tests.server_fixtures import (
     FakeTokenizer,
     HarnessTestCase,
     Plan,
+    anthropic_body,
     chat_body,
     function_tool,
     openai_client,
@@ -190,7 +191,7 @@ class ChatCompletionTests(HarnessTestCase):
         self.assertEqual(response["usage"]["completion_tokens"], 2)
         self.assertEqual((runtime.stop_count, runtime.cancel_count), (1, 0))
 
-    def test_replay_tail_is_validated_and_reaches_the_engine(self):
+    def test_replay_tail_is_validated_by_chat_and_refused_by_completions(self):
         # The row validates malformed and page-zero values and refuses a raw
         # completion; the route test proves the field reaches the engine.
         short = self.harness(FakeRuntime(Plan([[1]])))
@@ -256,6 +257,40 @@ class ChatCompletionTests(HarnessTestCase):
                     [request.frame.replay_tail_tokens for request in runtime.requests],
                     [tail],
                 )
+
+    def test_every_chat_shaped_api_forwards_the_replay_tail(self):
+        """Chat, Responses and Messages all convert to the Chat body that
+        carries request_fields.CHAT_DIALECT_FIELDS; a field only Chat
+        forwards would be dropped by the other two without a 400."""
+        bodies = (
+            ("/v1/chat/completions", chat_body(replay_tail_tokens=10)),
+            ("/v1/responses", responses_body(replay_tail_tokens=10)),
+            ("/v1/messages", anthropic_body(replay_tail_tokens=10)),
+        )
+        runtime = FakeRuntime(*(Plan([[1]]) for _ in bodies))
+        harness = self.harness(
+            runtime, tokenizer=LongPromptTokenizer(), max_context=4096
+        )
+        for path, body in bodies:
+            status, _, payload = harness.request("POST", path, body)
+            self.assertEqual(status, 200, (path, payload))
+        self.assertEqual(
+            [request.frame.replay_tail_tokens for request in runtime.requests],
+            [10, 10, 10],
+        )
+
+        # A malformed value names the field on every chat-shaped route.
+        runtime = FakeRuntime(*(Plan([[1]]) for _ in bodies))
+        harness = self.harness(
+            runtime, tokenizer=LongPromptTokenizer(), max_context=4096
+        )
+        for path, body in bodies:
+            status, _, payload = harness.request(
+                "POST", path, {**body, "replay_tail_tokens": "ten"}
+            )
+            self.assertEqual(status, 400, (path, payload))
+            self.assertIn(b"replay_tail_tokens", payload)
+        self.assertEqual(runtime.requests, [])
 
     def test_usage_counts_only_tokens_before_the_thinking_delimiter(self):
         # The fake vocabulary's </think> is token 26.

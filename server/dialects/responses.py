@@ -638,7 +638,7 @@ def to_chat_body(body, items):
     # Chat refuses a field Splash cannot honor, such as logit_bias.
     for field_name in (
         "model",
-        *request_fields.CHAT_GENERATION_FIELDS,
+        *request_fields.CHAT_DIALECT_FIELDS,
         "stop",
         "max_output_tokens",
         "chat_template_kwargs",
