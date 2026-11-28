@@ -10,8 +10,10 @@ PACKAGE_ARGS = --version "$(RELEASE_VERSION)" --macos-min "$(MACOS_MIN_VERSION)"
 # pass it on the command line. An exported value is honored too, so set it
 # deliberately; any other value is refused.
 PACKAGE_PYTHON ?= 1
-ifneq ($(filter-out 0 1,$(PACKAGE_PYTHON)),)
-  $(error PACKAGE_PYTHON must be 0 or 1)
+ifneq ($(PACKAGE_PYTHON),0)
+  ifneq ($(PACKAGE_PYTHON),1)
+    $(error PACKAGE_PYTHON must be 0 or 1)
+  endif
 endif
 PACKAGE_PYTHON_ARGS = $(if $(filter 0,$(PACKAGE_PYTHON)),--no-python,)
 package: install-environment all
