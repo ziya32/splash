@@ -661,9 +661,9 @@ TEST(RequestedBoundaryAtOrBelowResumeKeepsTheDefaultPage) {
           "a requested page below the resumed state did not keep the default page");
 }
 
-// A requested page is planned and published even when the prompt has generated
-// history: the resumed state's own page is not the requested publication.
-TEST(RequestedPageSurvivesResumedGeneratedHistory) {
+// A requested page past the state a request resumed from is planned and
+// published: the resumed state's own page is not the requested publication.
+TEST(RequestedPagePastTheResumedStateIsPlanned) {
   test::EngineHarness h({.pages = 64});
   engine::Cache &resources = h.cache;
   engine::Engine &engine = h.engine;
