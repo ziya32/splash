@@ -2809,11 +2809,14 @@ growth into free room.
 
 ### Replay points and checkpoints
 
-A request keeps its reusable model state at the last whole 32-token page before
-its generation prompt, the text a chat template appends to open the reply: the
-next turn may render it differently, so a follow-up resumes from there. When it
-ends, it also keeps one at the last whole page of the tokens its reply holds KV
-of (below), where a follow-up whose prompt renders the reply back token for
+A request keeps its reusable model state, by default, at the last whole
+32-token page before its generation prompt, the text a chat template appends to
+open the reply: the next turn may render it differently, so a follow-up resumes
+from there. A request that names `replay_tail_tokens` keeps it at the last whole
+page before that many trailing prompt tokens instead, unless that page is at or
+below the state it resumed from, which keeps the generation prompt's page. When
+it ends, it also keeps one at the last whole page of the tokens its reply holds
+KV of (below), where a follow-up whose prompt renders the reply back token for
 token resumes instead.
 
 Until the request ends, suspended or not, that replay point is in use, and so is
