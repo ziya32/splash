@@ -1348,9 +1348,14 @@ captured, and so do the draft's context and the inputs of convolutions. A
 request can therefore resume only at a boundary with a cached state. The engine
 captures these:
 
-- The replay point: the last whole page before the generation prompt, the text
-  that the chat template adds to open the reply. The next turn may render that
-  text otherwise.
+- The replay point: by default the last whole page before the generation
+  prompt, the text that the chat template adds to open the reply. The next turn
+  may render that text otherwise. A request that names `replay_tail_tokens`
+  keeps it at the last whole page before that many trailing prompt tokens
+  instead. A request whose requested page is at or behind the state it restored
+  keeps its default page: the generation prompt's page when that is ahead of
+  the restored state, otherwise the restored state's page. Counting, scoring
+  and judgment requests ignore `replay_tail_tokens`.
 - The head: the end of the system prompt and tools, for every conversation that
   shares them.
 - Checkpoints every 4,096 tokens of a long prefill. Each replaces the last one,
