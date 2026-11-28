@@ -778,9 +778,9 @@ void testRequestedBoundaryAtOrBelowResumeKeepsTheDefaultPage() {
           "a requested page below the resumed state did not keep the default page");
 }
 
-// A requested page is planned and published even when the prompt has generated
-// history: the resumed state's own page is not the requested publication.
-void testRequestedPageSurvivesResumedGeneratedHistory() {
+// A requested page past the state a request resumed from is planned and
+// published: the resumed state's own page is not the requested publication.
+void testRequestedPagePastTheResumedStateIsPlanned() {
   test::EngineHarness h({.pages = 64});
   engine::Cache &resources = h.cache;
   engine::Engine &engine = h.engine;
@@ -3640,7 +3640,7 @@ std::span<const test::TestCase> requestsTests() {
       {"testReplayStateEndsBeforeTheGenerationPrompt", testReplayStateEndsBeforeTheGenerationPrompt},
       {"testRequestedReplayTailPublishesItsPage", testRequestedReplayTailPublishesItsPage},
       {"testRequestedBoundaryAtOrBelowResumeKeepsTheDefaultPage", testRequestedBoundaryAtOrBelowResumeKeepsTheDefaultPage},
-      {"testRequestedPageSurvivesResumedGeneratedHistory", testRequestedPageSurvivesResumedGeneratedHistory},
+      {"testRequestedPagePastTheResumedStateIsPlanned", testRequestedPagePastTheResumedStateIsPlanned},
       {"testRequestedReplayTailPagesForSeveralLengths", testRequestedReplayTailPagesForSeveralLengths},
       {"testFollowUpResumesBeforeTheGenerationPrompt", testFollowUpResumesBeforeTheGenerationPrompt},
       {"testReplyStateResumesTheNextTurn", testReplyStateResumesTheNextTurn},
