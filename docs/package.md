@@ -7,6 +7,10 @@ Release versions are three-part, `x.y.z`, with no `v` prefix: after `1.5.0`
 comes `1.5.1` for a fix or `1.6.0` for a feature. Use the same version in all
 three commands:
 
+The Emee product line's fourth-digit releases (`1.7.6.1`, `1.7.7.1`) are
+runtime-only bundles built with `PACKAGE_PYTHON=0`; the three-part
+app/release-app path is not used for them.
+
 ```sh
 VERSION=1.6.0  # the release being built
 make package RELEASE_VERSION=$VERSION
