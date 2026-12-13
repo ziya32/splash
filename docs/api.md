@@ -24,6 +24,7 @@ empty; Messages requires it.
 | `GET /v1/models`, `/v1/models/{id}` | The served model and its aliases: the context limit, the input it takes (`input_modalities`), what a request may carry (`limits`: `request_bytes`, `images`, `image_bytes`, `image_source_pixels`, `image_jpeg_source_pixels`, `image_aspect`, `pdf_bytes`, `pdf_pages`) and what [reasoning efforts](server.md#default-reasoning-effort) do |
 | `POST /tokenize`, `/apply-template` | A text's tokens, or a conversation's rendered prompt, without inference |
 | `POST /v1/judgments`, `/v1/systemone` | Scores over fixed answers ([judgment contracts](#judgment-contracts)) |
+| `POST /v1/opening/status` | Whether the engine holds a pin for an opening ([opening status](#opening-status)): `{"present": true\|false}`, without inference |
 | `POST /v1/memory/release` | Frees the model's memory now, as `--idle-release` does; the next request loads it again. No body, or `{}`. Answers `200` with `{"released": true, "weights": …}`; `409 engine_busy` while a request runs or the weights load; `503 engine_busy` when the engine does not answer within 5 s; `503 engine_recovering` or `server_shutdown`; `500 engine_failed` once the engine has stopped for good |
 | `POST /v1/gpu-share` | Sets `--gpu-share` while the server runs. The body is `{"percent": P}`, 50 to 100. Answers `200` with `{"gpu_share": …}`; `202` when the engine takes it only after a long command; `400` for another body, `401` without the key, `415` for a body not sent as JSON; `503 engine_busy`, `engine_recovering`, `server_shutdown` or `runtime_unavailable` |
 | `GET /status`, `/metrics` | JSON status and Prometheus metrics ([status](#status-readiness-and-metrics)) |
@@ -166,6 +167,31 @@ only the first counts images, text that quotes a tag and replies this server
 generated as the model reads them. All of these run without inference, also for
 prompts longer than the context, and the count endpoints and `/apply-template`
 take `cache_salt`.
+
+## Opening status
+
+`POST /v1/opening/status` asks whether the engine holds a pin for an opening,
+the conversation material a warm-up sends: its `messages`, `tools`,
+`chat_template_kwargs`, `enable_thinking` and `reasoning_effort`, and `model`
+when one is named. The request is checked and rendered as a chat request would
+be — the same template, tokenizer and head boundary — and a body the chat API
+could not render is a `400`. It runs no model and prefills nothing. The answer
+is `{"present": true}` when a pin for that exact opening is held, in RAM or as
+the SSD copy a restart over a surviving cache namespace took back, and
+`{"present": false}` for a cold start, an opening the engine has never pinned,
+or a prompt with no head to pin. The engine's rendering of the head and its
+thinking setting form the identity, so a changed system prompt, tool block,
+template, model or thinking setting is a different opening. A present answer
+refreshes the pin's recency and publishes nothing; a warm-up skips only the
+opening the engine reports present ([pinned openings](server.md#pinned-openings)).
+`cache_salt` is accepted as it is on the generation APIs; absent, the query is
+the unsalted opening's.
+
+```sh
+curl -sS http://127.0.0.1:8000/v1/opening/status \
+  -H 'Content-Type: application/json' \
+  -d '{"model": "mlx-community/Qwen3.8-27B-4bit", "messages": [{"role": "system", "content": "…"}], "tools": […]}'
+```
 
 ## Request limits and timeouts
 

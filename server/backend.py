@@ -203,6 +203,10 @@ class Job:
     head_tokens: int = 0
     # How a tool call opens, where the reply may hold one.
     call_opening: tuple = wire.call_opening()
+    # The opening's identity beside its head's tokens, for pin_prefix
+    # (frontend._opening_key).
+    opening_lo: int = 0
+    opening_hi: int = 0
     flags: wire.RequestFlag = wire.RequestFlag(0)
     # Called with the reply's tokens, for later prompts that contain it.
     keep_reply: Callable[[list], None] | None = None
@@ -1023,6 +1027,8 @@ class NativeBackend:
             thinking_budget=budget,
             head_tokens=job.head_tokens,
             call_opening=job.call_opening,
+            opening_lo=job.opening_lo,
+            opening_hi=job.opening_hi,
         )
         return engine_runtime.GenerationRequest(
             frame,
@@ -1061,6 +1067,25 @@ class NativeBackend:
             else chat_format.think_end_id,
             chat_format.budget_start_ids,
         )
+
+    def opening_status(self, head_tokens, cache_salt, opening_lo, opening_hi):
+        """Whether the engine holds a pin for this opening: its head's tokens,
+        the request's cache salt and the 128-bit identity of the settings the
+        head does not carry. A tokenizer pass and the pin set alone, no model
+        run and no prefill."""
+        with self.lock:
+            if self.closing:
+                raise self._closed_error_locked()
+        try:
+            return self.runtime.opening_status(
+                head_tokens, cache_salt, opening_lo, opening_hi
+            )
+        except TimeoutError:
+            raise APIError(
+                503,
+                "the engine did not answer within 5 s; retry shortly",
+                "engine_busy",
+            ) from None
 
     def release_weights(self, timeout=5.0):
         """Ask the engine for its weights, which it gives only when idle; the status's `weights` says whether it did."""

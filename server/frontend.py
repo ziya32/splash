@@ -172,6 +172,11 @@ class RenderedPrompt:
     video_positions: list[int]
     # None without a generation prompt.
     turn: OpenTurn | None
+    # The 128-bit identity of the opening's settings its head does not carry
+    # (the model, template and thinking setting), for pin_prefix; zero for a
+    # template-less request.
+    opening_lo: int = 0
+    opening_hi: int = 0
 
 
 @dataclass(frozen=True)
@@ -1019,6 +1024,7 @@ class Frontend:
             if add_generation_prompt
             else None
         )
+        opening_lo, opening_hi = self._opening_key(source, options)
         return RenderedPrompt(
             text=rendered,
             tokens=tokens,
@@ -1033,7 +1039,45 @@ class Frontend:
             video_urls=video_urls if decode_videos else [],
             video_positions=video_positions if decode_videos else [],
             turn=turn,
+            opening_lo=opening_lo,
+            opening_hi=opening_hi,
         )
+
+    def _opening_key(self, source, options):
+        """The 128-bit identity of an opening's settings its rendered head
+        does not carry: the served model, the chat template and whether the
+        model thinks. The head's own tokens are the engine's half of the
+        identity (Cache::pinOpening), so a changed model, template or
+        thinking setting is a different opening even where the system prompt
+        and tools render alike."""
+        digest = hashlib.blake2b(digest_size=16, person=b"splash-opening")
+        digest.update(self.model.encode())
+        digest.update(b"\0")
+        digest.update(hashlib.sha256(source.encode()).digest())
+        digest.update(b"\0")
+        for name in ("enable_thinking", "reasoning_effort"):
+            if (value := options.get(name)) is not None:
+                digest.update(f"{name}={value};".encode())
+        key = digest.digest()
+        return int.from_bytes(key[:8], "little"), int.from_bytes(key[8:], "little")
+
+    def opening_status(self, body, *, deadline):
+        """Whether the engine holds a pin for this opening: its head rendered
+        and tokenized as a chat request's is, no model run and no prefill. A
+        body the chat API could not render is 400; a prompt without a head has
+        no pin to hold."""
+        with self.preparation(deadline) as without_slot:
+            prompt = self._prepare_prompt(
+                body, None, deadline=deadline, without_slot=without_slot
+            )
+            salt = request_fields.cache_salt(body)
+            rendered = self._render_prompt(prompt, deadline, salt)
+            head = rendered.head_tokens // wire.PAGE_TOKENS * wire.PAGE_TOKENS
+            head_tokens = tuple(rendered.tokens[:head])
+            opening_lo, opening_hi = rendered.opening_lo, rendered.opening_hi
+        if not head:
+            return False
+        return self.backend.opening_status(head_tokens, salt, opening_lo, opening_hi)
 
     def chat_job(
         self,
@@ -1207,6 +1251,8 @@ class Frontend:
             ),
             generation_prompt_tokens=rendered.generation_prompt_tokens,
             head_tokens=rendered.head_tokens,
+            opening_lo=rendered.opening_lo,
+            opening_hi=rendered.opening_hi,
             call_opening=self.call_opening
             if offers_calls(tool_policy)
             else wire.call_opening(),
