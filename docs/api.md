@@ -493,8 +493,10 @@ computes it, at no cost of its own. So uncached input is `input_tokens` less
 `cached_tokens`, as in Messages, which reports no `cache_creation_input_tokens`.
 
 Beside the cached tokens, the same object (Messages: `usage` itself) says what
-the request reused: `pinned_tokens`, the opening tokens a pin served — the
-opening's head boundary — or 0 when no pin served this request
+the request reused: `pinned_tokens`, the opening tokens a pin **served** this
+request — its head's boundary — or 0 when no pin served it, which includes a
+request that captured the pin rather than resuming from one; a warm-up that
+runs reports 0 and one that restores an existing pin reports its boundary
 ([pinned openings](server.md#pinned-openings)); `prefix_tokens`, how far the
 cache matched its prompt's KV;
 `state_source`, where the state it resumed from was (`"memory"`, `"disk"` for
