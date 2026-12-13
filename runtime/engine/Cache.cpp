@@ -4778,6 +4778,17 @@ bool Cache::pinOpening(uint64_t block, std::span<const uint32_t> head, CacheSalt
   // the pin is held and becomes the newest.
   if (const auto found = findPin(fingerprint); found != pins_.end()) {
     if (found->block == block) {
+      // A pin whose RAM an idle release gave back takes it again: its state
+      // and chain's pages are retained while the copy stands.
+      if (!found->ramHeld) {
+        if (std::optional<CompositeStateLease> lease = states_.acquireDeepest({&block, 1})) {
+          for (const uint64_t at : found->chain)
+            if (kv_.contains(at))
+              kv_.retainActive(at);
+          found->lease = std::move(lease);
+          found->ramHeld = true;
+        }
+      }
       // The record moves to the newest place (the deque may reallocate, so
       // not through `found`).
       OpeningPin kept = std::move(*found);

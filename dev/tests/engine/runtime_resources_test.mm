@@ -571,13 +571,14 @@ void testPersistentCacheNamespace() {
                 persistentCacheNamespace(bf16, model.stateLayout) == persistentCacheNamespace(otherBuild, model.stateLayout),
             "bf16 activations shared auto's cache namespace, or the build changed theirs");
   }
-  // The cache's format 3, whose keys went through the reference
-  // implementation's RoPE frequencies, renamed every family's caches once:
-  // the same build names the same one again, and never format 2's.
-  require(name == "0b4ff9eaa3b883eed2a98ac9a4fc5b93" && name != "88a6a28cadb13dc02b99998aa48baa72" &&
+  // The cache's format 4, whose keys went through the reference
+  // implementation's RoPE frequencies and whose state labels carry the
+  // opening's pin, renamed every family's caches again: the same build names
+  // the same one, and never format 3's.
+  require(name == "615aee96cea4ae32683cf4f7085586e4" && name != "0b4ff9eaa3b883eed2a98ac9a4fc5b93" &&
               persistentCacheNamespace(identity('a', "build", kv::Format::Int8), model.stateLayout) == name &&
               persistentCacheNamespace(identity('a', "build", kv::Format::Int8), bfloatStates) == name,
-          "a dense layout's cache namespace is not the one its codes name under the reference's RoPE");
+          "a dense layout's cache namespace is not the one its codes name at the current format");
   // A QSA layout's pages hold token-major values and the index's pooled
   // keys, and its states the PLE history and the index's pending keys.
   RuntimeCacheIdentity tokenMajor = identity('a', "build", kv::Format::Int8), indexed = tokenMajor;

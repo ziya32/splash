@@ -70,7 +70,8 @@ void requireStartupHeadroom(const MemoryGovernor::HostMemoryProvider &hostMemory
 // through the reference implementation's RoPE frequencies
 // (model::rotaryInverseFrequencies), where format 2's went through others up
 // to an ulp apart.
-constexpr uint32_t kPersistentCacheFormat = 3;
+// 4: a state's label carries the opening's pin.
+constexpr uint32_t kPersistentCacheFormat = 4;
 // How long a start waits for the cache directory another process holds: one
 // that is closing has finished its flush, or been stopped by the server, by
 // then (supervision::kStop).

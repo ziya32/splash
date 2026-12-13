@@ -842,11 +842,13 @@ void namespaceNamesTheSlotFormat() {
     require(name(uniform, model.stateLayout) != mixedName, "a mixed cache shares a uniform cache's namespace");
   }
   // What the stack's builds name these caches since every key goes through
-  // the reference implementation's RoPE frequencies (the cache's format 3),
-  // which renamed every family's caches once. From cached GDN states' int8
-  // codes (0d770e276) until then: 88a6a28cadb13dc02b99998aa48baa72.
+  // the reference implementation's RoPE frequencies and a state's label
+  // carries its opening's pin (the cache's format 4), which renamed every
+  // family's caches again. Format 3's dense name was
+  // 0b4ff9eaa3b883eed2a98ac9a4fc5b93, and format 2's, from cached GDN
+  // states' int8 codes (0d770e276), 88a6a28cadb13dc02b99998aa48baa72.
   const std::string denseName = name(dense, model.stateLayout);
-  require(denseName == "0b4ff9eaa3b883eed2a98ac9a4fc5b93",
+  require(denseName == "615aee96cea4ae32683cf4f7085586e4",
           "a dense layout's cache namespace changed to " + denseName + ": its caches would be emptied");
   require(name(flashNext, model.stateLayout) != "06d3cbb9e548c52d3d582ff9e5d16453" &&
               name(flashNextBf16, model.stateLayout) != "80a5feae1f55cd1b06749217aedfdae3",

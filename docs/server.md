@@ -1259,9 +1259,10 @@ restart, an upgrade or a crash keeps conversations' prefixes; an upgrade that
 changes what the namespace digests (below), such as a weight image's size or
 the format a tensor loads in, starts its cache cold once, and one that only lays
 out images of the same sizes, headers and formats anew keeps it. Every
-model's cache starts cold once after an upgrade to the cache's format 3, whose
+model's cache starts cold once after an upgrade to the cache's format 4, whose
 keys are rotated by RoPE frequencies computed as each model's reference
-implementation computes them (`rotaryInverseFrequencies`): the earlier rule,
+implementation computes them (`rotaryInverseFrequencies`), and whose state
+labels carry an opening's pin: the earlier rule,
 one fp32 power, was an ulp away in up to 25 of a table's frequencies, which
 turned a pair up to 2^-4 rad otherwise near position 1M. It follows
 `--max-cache-disk`, which sizes it as it does the SSD cache; it needs the SSD
