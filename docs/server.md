@@ -1302,9 +1302,11 @@ write stays gated as above.
 
 When `--idle-release` passes, or `POST /v1/memory/release` asks, the engine
 flushes a pin whose copy has not landed, then frees the cache's memory: the
-pin's RAM copy goes once the whole point is on the SSD (a pin whose copy cannot
-land first keeps its memory), and the next request restores it from the SSD.
-The pin's registration is the state's label in the [persistent
+pin's state goes once the whole point is on the SSD (a pin whose copy cannot
+land first keeps its memory), its chain's pages leave RAM as the blocks below
+them do — the blocks a later turn added wait for their own reclaim — and the
+next request restores it from the SSD. The pin's registration is the state's
+label in the [persistent
 cache](#persistent-cache)'s namespace, so a restart over a surviving namespace
 finds the pin present and the warm-up can skip; a namespace pruned after 14
 days unused, emptied after two failed starts, or a cache the start turned off

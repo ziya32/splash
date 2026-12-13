@@ -2366,8 +2366,13 @@ private:
   // Releases a pin: the state's label, its lease, its chain's pages and its
   // copy's place (the copy stays as an ordinary one). Returns the next pin.
   std::deque<OpeningPin>::iterator dropPin(std::deque<OpeningPin>::iterator pin);
-  // Gives back the RAM a pin holds, the disk copy keeping the point.
+  // Gives back the RAM a pin's state and chain pages hold, the disk copy
+  // keeping the point. Only while the engine is idle, and only a whole copy:
+  // an idle release retries it as the chain's resident children leave.
   void releasePinRam(OpeningPin &pin);
+  // Drops the pin's lease and page holds, keeping its registration and
+  // copies: a pin released during traffic.
+  void releasePinProtection(OpeningPin &pin);
   // Adds an already-identified pin over a whole chain; no copy is written.
   // False when the state or a block is gone.
   [[nodiscard]] bool holdPin(OpeningPin pin);
