@@ -249,7 +249,7 @@ struct RequestFrame {
 //                  u32 stop tokens
 //   Start          u64 requestId, u32 lane, u32 matchedPromptTokens,
 //                  u32 prefixTokens, u8 stateSource, u8 lostState, u8 reuseEnd,
-//                  u32 reuseEndTokens
+//                  u32 reuseEndTokens, u32 pinnedTokens
 //   PromptProgress u64 requestId, u32 processedTokens, u64 elapsedMicros
 //   Tokens         u64 requestId, u32 sequenceOffset, u32 count, u32 tokens
 //   MaskRequest    u64 requestId, u64 maskRequestId, u32 wordsPerMask,
@@ -398,6 +398,8 @@ struct StartEvent {
   bool lostState = false;
   engine::ReuseEnd reuseEnd = engine::ReuseEnd::NothingMatched;
   uint32_t reuseEndTokens = 0;
+  // The opening tokens a pin served this start (Cache::openingTokensServed).
+  uint32_t pinnedTokens = 0;
 
   bool operator==(const StartEvent &) const = default;
 };

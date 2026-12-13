@@ -256,6 +256,17 @@ def engine_events():
         "start": p.StartEvent(
             91, 2, 4096, 4160, p.StateSource.DISK, True, p.ReuseEnd.KV_WITHOUT_STATE, 64
         ),
+        "start_pinned": p.StartEvent(
+            92,
+            1,
+            3008,
+            3008,
+            p.StateSource.MEMORY,
+            False,
+            p.ReuseEnd.KV_WITHOUT_STATE,
+            3008,
+            3008,
+        ),
         "prompt_progress": p.PromptProgressEvent(91, 2048, 123456),
         "tokens": p.TokensEvent(91, 17, (10, 11, 12)),
         "mask_request_initial": p.MaskRequestEvent(91, 6, 4, (), ()),

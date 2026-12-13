@@ -1725,9 +1725,7 @@ class RuntimeTests(unittest.TestCase):
         process = factory.processes[0]
 
         head = tuple(range(64))
-        self.assertTrue(
-            runtime.opening_status(head, 0x1122, 7, 9, timeout=1.0)
-        )
+        self.assertTrue(runtime.opening_status(head, 0x1122, 7, 9, timeout=1.0))
         sent = process.stdin.messages(wire.OpeningStatusRequestFrame)
         self.assertEqual(len(sent), 1)
         self.assertEqual(

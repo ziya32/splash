@@ -1312,12 +1312,16 @@ class Frontend:
             )
             salt = request_fields.cache_salt(body)
             rendered = self._render_prompt(prompt, deadline, salt)
-            head = rendered.head_tokens // wire.PAGE_TOKENS * wire.PAGE_TOKENS
+            # The engine's head boundary, unrounded: Cache::openingPresent
+            # rounds it once, as Engine::headBoundary rounds a request's.
+            head = rendered.head_tokens
             head_tokens = tuple(rendered.tokens[:head])
             opening_lo, opening_hi = rendered.opening_lo, rendered.opening_hi
         if not head:
             return False
-        return self.backend.opening_status(head_tokens, salt, opening_lo, opening_hi)
+        return self.backend.opening_status(
+            head_tokens, salt, opening_lo, opening_hi, deadline
+        )
 
     def chat_job(
         self,

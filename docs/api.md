@@ -583,7 +583,10 @@ computes it, at no cost of its own. So uncached input is `input_tokens` less
 `cached_tokens`, as in Messages, which reports no `cache_creation_input_tokens`.
 
 Beside the cached tokens, the same object (Messages: `usage` itself) says what
-the request reused: `prefix_tokens`, how far the cache matched its prompt's KV;
+the request reused: `pinned_tokens`, the opening tokens a pin served — the
+opening's head boundary — or 0 when no pin served this request
+([pinned openings](server.md#pinned-openings)); `prefix_tokens`, how far the
+cache matched its prompt's KV;
 `state_source`, where the state it resumed from was (`"memory"`, `"disk"` for
 the SSD cache's copy, or null for none); and `lost_state`, true when a matched
 block past that state once held a state that is gone, or when the request

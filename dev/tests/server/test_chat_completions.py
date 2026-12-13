@@ -92,6 +92,7 @@ class ChatCompletionTests(HarnessTestCase):
             json.loads(payload)["usage"]["prompt_tokens_details"],
             {
                 "cached_tokens": 1,
+                "pinned_tokens": 0,
                 "prefix_tokens": 2,
                 "state_source": "disk",
                 "lost_state": True,
@@ -100,6 +101,17 @@ class ChatCompletionTests(HarnessTestCase):
                 "reuse_end_tokens": 1,
             },
         )
+
+    def test_usage_reports_the_opening_tokens_a_pin_served(self):
+        runtime = FakeRuntime(Plan([[1]], matched_tokens=1, pinned_tokens=1))
+        harness = self.harness(runtime)
+        status, _, payload = harness.request(
+            "POST", "/v1/chat/completions", chat_body()
+        )
+        self.assertEqual(status, 200)
+        details = json.loads(payload)["usage"]["prompt_tokens_details"]
+        self.assertEqual(details["pinned_tokens"], 1)
+        self.assertEqual(details["cached_tokens"], 1)
 
     def test_nonstream_reasoning_usage_metrics_and_seed(self):
         runtime = FakeRuntime(Plan([[1], [26], [27]]))
@@ -120,6 +132,7 @@ class ChatCompletionTests(HarnessTestCase):
                 "total_tokens": 5,
                 "prompt_tokens_details": {
                     "cached_tokens": 1,
+                    "pinned_tokens": 0,
                     "prefix_tokens": 1,
                     "state_source": "memory",
                     "lost_state": False,
@@ -366,8 +379,6 @@ class ChatCompletionTests(HarnessTestCase):
         """POST /v1/opening/status renders the opening's head as a chat
         request does, asks the engine whether a pin for it is held, and
         answers present or absent. No model run or prefill is submitted."""
-        from server import protocol as wire
-
         runtime = FakeRuntime()
         harness = self.harness(runtime, tokenizer=HeadTokenizer(), max_context=4096)
         opening = {
@@ -388,9 +399,9 @@ class ChatCompletionTests(HarnessTestCase):
         self.assertEqual(json.loads(payload), {"present": False})
         ((head, salt, opening_lo, opening_hi),) = runtime.opening_calls
         job = harness.app.prepare(opening, deadline=FOREVER)
-        boundary = job.head_tokens // wire.PAGE_TOKENS * wire.PAGE_TOKENS
-        self.assertGreater(boundary, 0)
-        self.assertEqual(head, tuple(job.prompt_tokens[:boundary]))
+        self.assertGreater(job.head_tokens, 0)
+        # The engine rounds the exact head once; the server sends it unrounded.
+        self.assertEqual(head, tuple(job.prompt_tokens[: job.head_tokens]))
         self.assertEqual(
             (salt, opening_lo, opening_hi), (0, job.opening_lo, job.opening_hi)
         )
