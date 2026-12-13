@@ -18,7 +18,13 @@ from . import runtime as engine_runtime
 from .chat_format import THINK_END, ChatFormat
 from .constraints import TokenConstraint
 from .diagnostics import print_status
-from .errors import APIError, CapacityError, ConstraintError, ContextLengthError
+from .errors import (
+    APIError,
+    CapacityError,
+    ConstraintError,
+    ContextLengthError,
+    remaining_request_time,
+)
 from .latency import RequestLatency
 from .metrics import metrics_dict
 from .output import SPELLED_TAG_MARK, StopSearch, mark_spelled_tags
@@ -107,11 +113,15 @@ class CacheInfo:
     lost_state: bool = False
     reuse_end: str | None = None
     reuse_end_tokens: int = 0
+    # The opening tokens a pin served this request, 0 when none
+    # (wire.StartEvent.pinned_tokens).
+    pinned_tokens: int = 0
 
     def reuse(self):
         """The usage fields that say what the request reused, beside each
         API's cached tokens."""
         return {
+            "pinned_tokens": self.pinned_tokens,
             "prefix_tokens": self.prefix_tokens,
             "state_source": self.state_source,
             "lost_state": self.lost_state,
@@ -1325,22 +1335,25 @@ class NativeBackend:
             chat_format.think_start_ids,
         )
 
-    def opening_status(self, head_tokens, cache_salt, opening_lo, opening_hi):
+    def opening_status(self, head_tokens, cache_salt, opening_lo, opening_hi, deadline):
         """Whether the engine holds a pin for this opening: its head's tokens,
         the request's cache salt and the 128-bit identity of the settings the
         head does not carry. A tokenizer pass and the pin set alone, no model
-        run and no prefill."""
+        run and no prefill. It may take the request's remaining time."""
         with self.lock:
             if self.closing:
                 raise self._closed_error_locked()
+        timeout = remaining_request_time(deadline)
+        if not math.isfinite(timeout):
+            timeout = 5.0
         try:
             return self.runtime.opening_status(
-                head_tokens, cache_salt, opening_lo, opening_hi
+                head_tokens, cache_salt, opening_lo, opening_hi, timeout=timeout
             )
         except TimeoutError:
             raise APIError(
                 503,
-                "the engine did not answer within 5 s; retry shortly",
+                f"the engine did not answer within {timeout:g} s; retry shortly",
                 "engine_busy",
             ) from None
 
@@ -1581,6 +1594,7 @@ class NativeBackend:
                 lost_state=event.lost_state,
                 reuse_end=REUSE_ENDS[event.reuse_end],
                 reuse_end_tokens=event.reuse_end_tokens,
+                pinned_tokens=event.pinned_tokens,
             )
             with self.lock:
                 job.cache = cache
@@ -1591,6 +1605,7 @@ class NativeBackend:
                 "cached_tokens": cache.matched_tokens,
                 "reuse_end": cache.reuse_end,
                 "reuse_end_tokens": cache.reuse_end_tokens,
+                "pinned_tokens": cache.pinned_tokens,
             }
             if job.reasoning is not None:
                 record["reasoning"] = {

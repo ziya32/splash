@@ -915,9 +915,17 @@ public:
                                 CacheSalt salt, uint64_t openingLo, uint64_t openingHi);
   // Whether a pin for this opening is held, in RAM or as the disk copy a
   // restart took back; a present answer refreshes the pin's recency and
-  // publishes nothing.
+  // publishes nothing. `head` is the opening's exact head tokens (the
+  // server's unrounded head), rounded here as Engine::headBoundary rounds
+  // the request's.
   [[nodiscard]] bool openingPresent(std::span<const uint32_t> head, CacheSalt salt,
                                     uint64_t openingLo, uint64_t openingHi);
+  // The opening tokens a pin served a request that resumes at `resumeBoundary`:
+  // its head's boundary when a pin for this opening is held at it, 0
+  // otherwise. A present answer refreshes the pin's recency.
+  [[nodiscard]] uint32_t openingTokensServed(std::span<const uint32_t> head, CacheSalt salt,
+                                             uint64_t openingLo, uint64_t openingHi,
+                                             uint32_t resumeBoundary);
   [[nodiscard]] uint32_t openingPins() const noexcept {
     return static_cast<uint32_t>(pins_.size());
   }
@@ -1855,11 +1863,13 @@ private:
   // order, freeDiskSpace), and none while that limit cannot hold them;
   // inUse when a state in use needs the copy. A committed page's draw
   // replaces the spilled chain of a state in RAM too, once nothing else is
-  // left. worth: what the copy is worth (freeDiskSpace).
+  // left, unless `noPoints`: a read-only request's write may not take a
+  // point, a disk leaf's state included. worth: what the copy is worth
+  // (freeDiskSpace).
   [[nodiscard]] std::shared_ptr<KvDiskSlot> acquireDiskSlot(kv::Components parts, model::DiskBudget::Draw draw,
                                                             bool inUse, bool ahead = false,
                                                             const std::shared_ptr<KvDiskSlot> &into = {},
-                                                            Worth worth = {});
+                                                            Worth worth = {}, bool noPoints = false);
   // The SSD order, one for both tiers. A give-up's rank is what it loses;
   // within a rank the oldest goes first, a copy's age its conversation's
   // last use: the later of its block's or state's use and the last restore
@@ -1953,10 +1963,13 @@ private:
   // nothing for a disk-only block without a copy, which holds nothing to
   // write.
   [[nodiscard]] uint64_t copyBytes(uint64_t block, kv::Components want = kAnyParts) const;
+  struct PersistCursor;
   // The parts a point's copy gives the block at `index` of its chain of
   // `blocks`: the base part, and on a persistent tier, whose restart needs
-  // it, the window part of a block of its tail.
-  [[nodiscard]] kv::Components pointParts(size_t index, size_t blocks) const noexcept;
+  // it, the window part of a block of its tail. A pin's copy takes every
+  // part the block holds, window units included, so the page it holds can
+  // leave RAM once the copy lands (releasePinRam).
+  [[nodiscard]] kv::Components pointParts(const PersistCursor &point, size_t index) const noexcept;
   // The point persist() copies: its chain, root first, how many of its
   // blocks from the root have a copy that landed, and what the chain's
   // copies take of the quota, those still to write by their pages' forms as
@@ -1967,6 +1980,9 @@ private:
     std::vector<uint64_t> blocks;
     size_t landed = 0;
     uint64_t bytes = 0;
+    // A pinned opening's copy: the whole chain's held parts, window units
+    // included, so the page it holds can leave RAM once the copy lands.
+    bool pin = false;
   };
   // Whether the restore point persist() copies fits the room it may take.
   // A persistent tier gives up older points for it as a full quota does
@@ -2328,9 +2344,9 @@ private:
   findPin(const OpeningFingerprint &fingerprint) noexcept;
   // Releases a pin: the state's label, its lease, its chain's pages and its
   // copy's place (the copy stays as an ordinary one). Returns the next pin.
-  std::deque<OpeningPin>::iterator dropPin(std::deque<OpeningPin>::iterator pin) noexcept;
+  std::deque<OpeningPin>::iterator dropPin(std::deque<OpeningPin>::iterator pin);
   // Gives back the RAM a pin holds, the disk copy keeping the point.
-  void releasePinRam(OpeningPin &pin) noexcept;
+  void releasePinRam(OpeningPin &pin);
   // Adds an already-identified pin over a whole chain; no copy is written.
   // False when the state or a block is gone.
   [[nodiscard]] bool holdPin(OpeningPin pin);

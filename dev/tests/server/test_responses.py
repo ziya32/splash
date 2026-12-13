@@ -60,6 +60,7 @@ class ResponsesTests(HarnessTestCase):
                 "input_tokens_details": {
                     "cached_tokens": 1,
                     "cache_write_tokens": 0,
+                    "pinned_tokens": 0,
                     "prefix_tokens": 1,
                     "state_source": "memory",
                     "lost_state": False,
