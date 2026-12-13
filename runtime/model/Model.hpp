@@ -328,7 +328,7 @@ public:
   [[nodiscard]] virtual bool canOffload() const noexcept { return false; }
   [[nodiscard]] virtual bool canPersist() const noexcept { return canOffload(); }
   // The same but the write budget, which a pinned opening's first copy and
-  // its pre-release flush pass (Cache::pinOpening, Cache::flushOpeningPins).
+  // its pre-release flush pass (Cache::pinOpening, Cache::persistOpeningPins).
   [[nodiscard]] virtual bool canPersistPastBudget() const noexcept { return canPersist(); }
   // Starts writing this state to the disk tier and returns the ticket that
   // carries its disk copy; the source is free as soon as the call returns.

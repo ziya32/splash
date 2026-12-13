@@ -1282,21 +1282,22 @@ void testAPinnedOpeningIsHeldPastItsRequest() {
                          .tier = test::TierOptions{.capacity = 512, .persistent = true}});
   Events &events = h.events;
   engine::Engine &engine = h.engine;
-  const auto conversation = [&](uint64_t id, uint32_t session) {
+  const auto conversation = [&](uint64_t id, uint32_t session, bool pin) {
     std::vector<uint32_t> prompt(kHeadMark + 500);
     std::iota(prompt.begin(), prompt.begin() + kHeadMark, 1);
     for (uint32_t index = kHeadMark; index < prompt.size(); ++index)
       prompt[index] = session + index;
     EngineRequest result = conversationTurn(id, prompt, 8);
     result.headTokens = kHeadMark;
-    result.pinPrefix = true;
+    // Only the warm-up pins; the turns restore the pin as an ordinary hit.
+    result.pinPrefix = pin;
     result.openingLo = 0x11;
     result.openingHi = 0x22;
     return result;
   };
   std::vector<uint32_t> head(kHead);
   std::iota(head.begin(), head.end(), 1);
-  engine.submit(conversation(1, 20'000));
+  engine.submit(conversation(1, 20'000, true));
   h.runUntilIdle();
   require(h.cache.openingPins() == 1, "the pinned request left no pin");
   require(h.cache.openingPresent(head, {}, 0x11, 0x22), "the cache answered absent for its pin");
@@ -1306,19 +1307,21 @@ void testAPinnedOpeningIsHeldPastItsRequest() {
           "another opening matched the pin");
   // Foreground traffic fills the cache around it; the pin is no victim.
   for (uint64_t id = 2; id <= 9; ++id) {
-    engine.submit(conversation(id, id * 10'000));
+    engine.submit(conversation(id, id * 10'000, false));
     h.runUntilIdle();
     require(h.cache.openingPresent(head, {}, 0x11, 0x22),
             "foreground traffic evicted the pinned opening");
   }
   // A later conversation of the same opening resumes at the pinned head.
-  engine.submit(conversation(20, 123'456));
+  engine.submit(conversation(20, 123'456, false));
   h.runUntilIdle();
   require(events.starts.back() == kHead,
           "the conversation did not resume at the pinned head: " +
               std::to_string(events.starts.back()));
   require(h.cache.openingPresent(head, {}, 0x11, 0x22),
           "the restoring request lost the pin");
+  require(events.startsFound.back().pinnedTokens == kHead,
+          "the usage's pinned tokens did not name the opening the pin served");
 }
 
 // A read-only request may restore the cache and publishes nothing: no state, no KV block, no copy

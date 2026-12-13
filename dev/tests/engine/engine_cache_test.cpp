@@ -10848,6 +10848,92 @@ void testStagedStateFreesItsCopiedChain() {
   cache.checkInvariants();
 }
 
+
+// A read-only request's claim keeps the cache's certain reuse: the resume
+// point and a chain a queued request restores stand, where the same claim
+// without the flag takes one of them.
+void testAReadOnlyClaimKeepsCertainReuse() {
+  CacheFixture fixture;
+  fixture.publish(0);
+  fixture.publish(3);
+  const std::vector<uint64_t> chain = fixture.cache.chainBlocks(fixture.blocks[0]);
+  const std::vector<std::span<const uint64_t>> wanted{std::span<const uint64_t>(chain)};
+  fixture.cache.setWantedChains(wanted);
+  const ClaimSpec keep{.cls = ClaimClass::InService,
+                       .reach = ReclaimClass::InUse,
+                       .keepPoints = true};
+  require(!test::freeFromCache(fixture.cache, keep, {.stateBuffers = 1}).gave() &&
+              fixture.cache.stateResident(fixture.blocks[0]) &&
+              fixture.cache.stateResident(fixture.blocks[3]),
+          "a read-only claim took the resume point or a wanted chain's state");
+  const ClaimSpec ordinary{.cls = ClaimClass::InService, .reach = ReclaimClass::InUse};
+  require(test::freeFromCache(fixture.cache, ordinary, {.stateBuffers = 1}).gave(),
+          "the same claim without keepPoints took no state");
+}
+
+// A read-only spill at a full quota takes no point: the only copy of a
+// conversation's newest state stays, where an ordinary spill's write would
+// have given it up for its page.
+void testAReadOnlySpillTakesNoPointAtAFullQuota() {
+  const auto spent = [](bool readOnly) {
+    test::TestKvStorage storage{8, 100, 1};
+    KvPool pool{storage, 4};
+    // Three KV slots: the point's two copies, then a filler that fills the
+    // quota (the state's copy is the state file's, not the KV tier's).
+    auto budget = std::make_shared<model::DiskBudget>(300);
+    test::TestKvTier tier;
+    tier.capacity = 8;
+    tier.budget = budget;
+    engine::Cache cache(pool, &tier, budget, CacheSpillPolicy{1, 1, false});
+    auto control = std::make_shared<TransferControl>();
+    control->ready = true;
+    // Two pages of a conversation with a state at its end: three slots fill
+    // the quota, two KV copies and the state's.
+    std::vector<uint32_t> prompt(2 * KvCache::pageTokens + 1);
+    std::iota(prompt.begin(), prompt.end(), 1);
+    cache.beginRequest(1);
+    require(admitTokens(cache, 1, prompt.size()).granted(), "fixture: the point's KV was refused");
+    cache.publishCommittedBlocks(1, prompt, 2 * KvCache::pageTokens, {});
+    const uint64_t point = cache.blockAt(1, 2 * KvCache::pageTokens);
+    cache.publishCompositeState(point, std::make_shared<TieredState>(control), false);
+    cache.endRequest(1);
+    for (int step = 0; step < 16 && !cache.pointLanded(point); ++step) {
+      static_cast<void>(cache.persist(point));
+      tier.complete();
+      static_cast<void>(cache.pollTransfers());
+    }
+    require(cache.pointLanded(point) && cache.stateResident(point),
+            "fixture: the point's copies did not land");
+    // A slot the cache does not hold fills the quota: its two copies take
+    // 200 of the 300 and the filler the rest.
+    std::shared_ptr<engine::KvDiskSlot> filler = tier.acquireSlot(
+        kv::componentBit(kv::Component::Base), model::DiskBudget::Draw::Cache, {});
+    const CacheSnapshot full = cache.snapshot();
+    require(filler && full.kvTier.usedBytes == 300 &&
+                full.stateCache.diskBytes == 100 && full.kvTier.diskBlocks == 2,
+            "fixture: the point's copies did not fill the quota");
+    // A spill request that publishes nothing wants a page past the quota.
+    std::vector<uint32_t> other(2 * KvCache::pageTokens + 1);
+    std::iota(other.begin(), other.end(), 10'000);
+    cache.beginRequest(2, KvMode::Spill, readOnly);
+    require(admitTokens(cache, 2, other.size()).granted(), "fixture: the spill's KV was refused");
+    cache.publishCommittedBlocks(2, other, 2 * KvCache::pageTokens, {});
+    require(cache.commitSpill(2, 2), "fixture: the spill was not committed");
+    const uint32_t written = cache.writeThrough();
+    const CacheSnapshot after = cache.snapshot();
+    cache.checkInvariants();
+    cache.endRequest(2);
+    filler.reset();
+    return std::tuple{readOnly, written, after, cache.stateResident(point)};
+  };
+  {
+    const auto [readOnly, written, after, resident] = spent(true);
+    require(written == 0 && resident && after.kvTier.usedBytes == 300 &&
+                after.stateCache.entries == 1 && after.kvTier.diskBlocks == 2,
+            "a read-only spill gave up the conversation's only point for its room");
+  }
+}
+
 int main() {
   try {
     testStateInUseGoesLast();
@@ -10886,6 +10972,8 @@ int main() {
     testDiskCopiesNoStateNeedsGoWithTheLeaf();
     testRefusedDemotionKeepsTheLeafWhileTransfersLand();
     testUnusableTierDropsTheLeafInstead();
+    testAReadOnlyClaimKeepsCertainReuse();
+    testAReadOnlySpillTakesNoPointAtAFullQuota();
     testSpentWriteBudgetWritesNoState();
     testSpentWriteBudgetKeepsToMemory();
     testLimitBelowASlotMakesNoRoom();

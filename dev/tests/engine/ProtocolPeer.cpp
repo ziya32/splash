@@ -223,6 +223,7 @@ EngineEvent decodeEvent(FrameType type, Reader &in) {
     event.lostState = in.u8() != 0;
     event.reuseEnd = static_cast<engine::ReuseEnd>(in.u8());
     event.reuseEndTokens = in.u32();
+    event.pinnedTokens = in.u32();
     return event;
   }
   case FrameType::PromptProgress: {

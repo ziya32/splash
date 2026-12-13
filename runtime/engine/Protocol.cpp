@@ -36,7 +36,7 @@ constexpr uint64_t kOpeningStatusRequestFixedBytes = 44;
 // Correlation id, present.
 constexpr uint64_t kOpeningStatusFixedBytes = 9;
 constexpr uint64_t kReadyFixedBytes = 21;
-constexpr uint64_t kStartFixedBytes = 27;
+constexpr uint64_t kStartFixedBytes = 31;
 constexpr uint64_t kPromptProgressFixedBytes = 20;
 constexpr uint64_t kTokensFixedBytes = 16;
 constexpr uint64_t kMaskRequestFixedBytes = 24;
@@ -738,6 +738,7 @@ EncodedEvent encodeStart(const StartEvent &event) {
   writer.u8(event.lostState);
   writer.u8(static_cast<uint8_t>(event.reuseEnd));
   writer.u32(event.reuseEndTokens);
+  writer.u32(event.pinnedTokens);
   return success(writer.take());
 }
 
