@@ -499,6 +499,13 @@ class _StatusWaiter:
 
 
 @dataclass(slots=True)
+class _OpeningStatusWaiter:
+    event: threading.Event = field(default_factory=threading.Event)
+    result: bool | None = None
+    error: EngineRuntimeError | None = None
+
+
+@dataclass(slots=True)
 class _StartupAttempt:
     deadline: float
     event: threading.Event = field(default_factory=threading.Event)
@@ -584,8 +591,10 @@ class MultiplexedRuntime:
         self._generation_failed = threading.Event()
         self._pending: dict[int, RuntimeCall] = {}
         self._status_waiters: dict[int, _StatusWaiter] = {}
+        self._opening_waiters: dict[int, _OpeningStatusWaiter] = {}
         self._liveness_timer: threading.Timer | None = None
         self._last_status_id = 0
+        self._opening_ids = itertools.count(1)
         self._last_status: wire.StatusJsonEvent | None = None
         self._request_ids = itertools.count(1)
         self._status_ids = itertools.count(1)
@@ -840,6 +849,53 @@ class MultiplexedRuntime:
                         ),
                     )
                 raise TimeoutError("native status response timed out")
+        if waiter.error:
+            raise waiter.error.restate()
+        assert waiter.result is not None
+        return waiter.result
+
+    def opening_status(
+        self,
+        head_tokens,
+        cache_salt: int,
+        opening_lo: int,
+        opening_hi: int,
+        timeout: float = 5.0,
+    ) -> bool:
+        """Whether the engine holds a pin for the opening whose head tokens
+        these are, with the cache salt and the 128-bit identity of the
+        settings its head does not carry. A tokenizer pass and the engine's
+        pin set alone: no model run and no prefill."""
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("opening status timeout must be positive")
+        deadline = time.monotonic() + timeout
+        with self._state_lock:
+            if self._closed:
+                raise RuntimeClosed("runtime is closed")
+            generation = self._generation
+            self._require_generation_ready_locked(generation)
+            correlation_id = next(self._opening_ids)
+            waiter = _OpeningStatusWaiter()
+            self._opening_waiters[correlation_id] = waiter
+        try:
+            encoded = wire.serialize_message(
+                wire.OpeningStatusRequestFrame(
+                    correlation_id,
+                    cache_salt,
+                    opening_lo,
+                    opening_hi,
+                    tuple(head_tokens),
+                )
+            )
+            self._write_bytes(encoded, generation, deadline=deadline)
+        except BaseException:
+            with self._state_lock:
+                self._opening_waiters.pop(correlation_id, None)
+            raise
+        if not waiter.event.wait(max(0.0, deadline - time.monotonic())):
+            with self._state_lock:
+                self._opening_waiters.pop(correlation_id, None)
+            raise TimeoutError("native opening status response timed out")
         if waiter.error:
             raise waiter.error.restate()
         assert waiter.result is not None
@@ -1422,6 +1478,9 @@ class MultiplexedRuntime:
         if isinstance(message, wire.StatusJsonEvent):
             self._dispatch_status(message)
             return
+        if isinstance(message, wire.OpeningStatusEvent):
+            self._dispatch_opening_status(message)
+            return
         if isinstance(message, wire.ErrorEvent):
             self._dispatch_error(generation, message)
             return
@@ -1491,6 +1550,17 @@ class MultiplexedRuntime:
                 code=event.code.decode("ascii", errors="replace"),
             )
         raise ProtocolFatal(event.message.decode("utf-8", errors="replace"))
+
+    def _dispatch_opening_status(self, event: wire.OpeningStatusEvent) -> None:
+        with self._state_lock:
+            waiter = self._opening_waiters.pop(event.correlation_id, None)
+            if waiter is None:
+                raise ProtocolFatal(
+                    f"native opening status references unknown correlation "
+                    f"{event.correlation_id}"
+                )
+            waiter.result = event.present
+            waiter.event.set()
 
     def _dispatch_status(self, event: wire.StatusJsonEvent) -> None:
         with self._state_lock:
@@ -1618,6 +1688,11 @@ class MultiplexedRuntime:
             waiters = tuple(self._status_waiters.values())
             self._status_waiters.clear()
             for waiter in waiters:
+                waiter.error = failure
+                waiter.event.set()
+            opening = tuple(self._opening_waiters.values())
+            self._opening_waiters.clear()
+            for waiter in opening:
                 waiter.error = failure
                 waiter.event.set()
             last_status = self._last_status.json if self._last_status else None

@@ -3,6 +3,7 @@ import unittest
 from dataclasses import replace
 
 from dev.tests.server_fixtures import (
+    FOREVER,
     FakeRuntime,
     FakeTokenizer,
     HarnessTestCase,
@@ -33,6 +34,44 @@ class LongPromptTokenizer(FakeTokenizer):
         if text == self.GENERATION_PROMPT:
             return {"input_ids": [1001, 1002]}
         return {"input_ids": [1000] * 198 + [1001, 1002]}
+
+
+class HeadTokenizer(FakeTokenizer):
+    """A character-token tokenizer whose template writes a system turn, a
+    tools turn and the conversation, so a prompt has a head for the opening's
+    status to render and tokenize."""
+
+    def _content(self, message):
+        content = message.get("content")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return " ".join(
+                part.get("text", "") for part in content if isinstance(part, dict)
+            )
+        return ""
+
+    def apply_chat_template(self, messages, **kwargs):
+        rendered = ""
+        if kwargs.get("tools"):
+            rendered += "<|im_start|>system\ntools\n<|im_end|>\n"
+        for index, message in enumerate(messages):
+            if index == 0 and message.get("role") == "system":
+                rendered += (
+                    "<|im_start|>system\n" + self._content(message) + "<|im_end|>\n"
+                )
+            else:
+                rendered += (
+                    f"<|im_start|>{message['role']}\n"
+                    + self._content(message)
+                    + "<|im_end|>\n"
+                )
+        if kwargs.get("add_generation_prompt"):
+            rendered += "<|im_start|>assistant\n"
+        return rendered
+
+    def __call__(self, text, **kwargs):
+        return {"input_ids": [ord(char) + 1000 for char in text]}
 
 
 class ChatCompletionTests(HarnessTestCase):
@@ -321,6 +360,72 @@ class ChatCompletionTests(HarnessTestCase):
                 )
                 self.assertEqual(status, 400, (path, field, payload))
                 self.assertIn(field.encode(), payload)
+        self.assertEqual(runtime.requests, [])
+
+    def test_opening_status_answers_from_the_engine_pin_set(self):
+        """POST /v1/opening/status renders the opening's head as a chat
+        request does, asks the engine whether a pin for it is held, and
+        answers present or absent. No model run or prefill is submitted."""
+        from server import protocol as wire
+
+        runtime = FakeRuntime()
+        harness = self.harness(runtime, tokenizer=HeadTokenizer(), max_context=4096)
+        opening = {
+            "model": "test-model",
+            "messages": [
+                {"role": "system", "content": "be brief"},
+                {"role": "user", "content": "hello"},
+            ],
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {"name": "f", "parameters": {"type": "object"}},
+                }
+            ],
+        }
+        status, _, payload = harness.request("POST", "/v1/opening/status", opening)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(payload), {"present": False})
+        ((head, salt, opening_lo, opening_hi),) = runtime.opening_calls
+        job = harness.app.prepare(opening, deadline=FOREVER)
+        boundary = job.head_tokens // wire.PAGE_TOKENS * wire.PAGE_TOKENS
+        self.assertGreater(boundary, 0)
+        self.assertEqual(head, tuple(job.prompt_tokens[:boundary]))
+        self.assertEqual(
+            (salt, opening_lo, opening_hi), (0, job.opening_lo, job.opening_hi)
+        )
+        # The engine holds the pin now.
+        runtime.opening_present = True
+        status, _, payload = harness.request("POST", "/v1/opening/status", opening)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(payload), {"present": True})
+        self.assertEqual(len(runtime.opening_calls), 2)
+        # A changed thinking setting is a different opening.
+        other = {**opening, "enable_thinking": False}
+        status, _, payload = harness.request("POST", "/v1/opening/status", other)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(runtime.opening_calls[-1][2:], runtime.opening_calls[0][2:])
+        # An opening with no head has no pin to hold, and asks the engine
+        # nothing.
+        calls = len(runtime.opening_calls)
+        status, _, payload = harness.request(
+            "POST",
+            "/v1/opening/status",
+            {"model": "test-model", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(payload), {"present": False})
+        self.assertEqual(len(runtime.opening_calls), calls)
+        # A malformed body is a 400, before any engine question.
+        for body in (
+            {"model": "test-model"},
+            {"model": "test-model", "messages": "hello"},
+            {**opening, "enable_thinking": "yes"},
+        ):
+            status, _, payload = harness.request("POST", "/v1/opening/status", body)
+            self.assertEqual(status, 400, body)
+            self.assertIn(b"error", payload)
+        self.assertEqual(len(runtime.opening_calls), calls)
         self.assertEqual(runtime.requests, [])
 
     def test_usage_counts_only_tokens_before_the_thinking_delimiter(self):

@@ -480,6 +480,10 @@ class FakeRuntime:
         self.status_event = native_peer.status_event()
         self.release_event = native_peer.status_event(weights=RELEASED_WEIGHTS)
         self.release_calls = 0
+        # What the opening status query answers, and the heads it was asked
+        # about: (head tokens, cache salt, opening identity low and high).
+        self.opening_present = False
+        self.opening_calls = []
         self.threads = []
 
     @property
@@ -513,6 +517,16 @@ class FakeRuntime:
         if not self.ready:
             raise engine_runtime.EngineUnhealthy("native process is not ready")
         return self.release_event
+
+    def opening_status(
+        self, head_tokens, cache_salt, opening_lo, opening_hi, timeout=5.0
+    ):
+        if not self.ready:
+            raise engine_runtime.EngineUnhealthy("native process is not ready")
+        self.opening_calls.append(
+            (tuple(head_tokens), cache_salt, opening_lo, opening_hi)
+        )
+        return self.opening_present
 
     def submit(self, request, *, on_event=None, on_complete=None):
         if self.pending_count >= self.pending_limit:
