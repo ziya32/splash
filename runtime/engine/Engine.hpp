@@ -326,9 +326,20 @@ public:
   void collectLandings(double nowMilliseconds);
   // Releases the weights (EngineConfig::weights) while the engine is idle
   // and they are held: once the idle release has passed without a request
-  // (releaseIdleWeights), or at once (releaseWeights). True when it did.
+  // (releaseIdleWeights), or at once (releaseWeights). True when it did. A
+  // released engine flushes the pinned openings and gives their RAM back,
+  // their SSD copies staying.
   [[nodiscard]] bool releaseIdleWeights(double nowMilliseconds);
   [[nodiscard]] bool releaseWeights(double nowMilliseconds);
+
+  // Whether a pin for this opening is held, in RAM or as the disk copy a
+  // restart over a surviving namespace took back (Cache::openingPresent). The
+  // server's OpeningStatus answers from it; it runs no model and prefills
+  // nothing.
+  [[nodiscard]] bool openingPresent(std::span<const uint32_t> head, CacheSalt salt,
+                                    uint64_t openingLo, uint64_t openingHi) {
+    return cache_.openingPresent(head, salt, openingLo, openingHi);
+  }
   // At Ready: the idle release counts from here, not from warmup.
   void startIdleClock(double nowMilliseconds);
   // Restoring from the arrival of a request that found them released.
@@ -823,6 +834,10 @@ private:
   // Where the lane keeps its head's state: the last whole page of the
   // prompt's head (EngineRequest::headTokens), zero without one.
   [[nodiscard]] static uint32_t headBoundary(const Request &request) noexcept;
+  // Pins the opening the request names (pin_prefix) at the block its head
+  // ends at: Cache::pinOpening. Read-only requests and requests without a
+  // head pin nothing. Logged by the cache when it cannot hold the pin.
+  void pinRequestOpening(Request &active, uint64_t block);
   // The states whose publication keeps the lane's checkpoint cached, as
   // disposable as any, rather than retiring it: the replay state the request
   // publishes and the head's. A later request that shares the prompt up to

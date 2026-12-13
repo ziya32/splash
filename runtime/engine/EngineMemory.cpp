@@ -933,6 +933,7 @@ ClaimSpec Engine::claimFor(const Request &active, ClaimClass cls) const {
           .requestId = active.request.id,
           .rank = rankOf(active),
           .reach = cls == ClaimClass::InService ? growthClass(active) : ReclaimClass::Ordinary,
+          .keepPoints = active.request.cacheReadOnly,
           .priority = active.request.priority};
 }
 

@@ -208,11 +208,16 @@ public:
   }
   [[nodiscard]] bool writable() const noexcept override { return !disk_ && file_; }
   [[nodiscard]] bool canPersist() const noexcept override { return writable() && file_->takesWrite(); }
+  [[nodiscard]] bool canPersistPastBudget() const noexcept override {
+    return writable() && file_->takesWritePastBudget();
+  }
   [[nodiscard]] bool canOffload() const noexcept override { return canPersist() && staging_->held(); }
   [[nodiscard]] std::unique_ptr<StateOffload>
   offload(std::function<void()> completion) const override;
   [[nodiscard]] std::unique_ptr<StateOffload>
   persist(std::function<void()> completion) const override;
+  [[nodiscard]] std::unique_ptr<StateOffload>
+  persistPastBudget(std::function<void()> completion) const override;
   void label(std::vector<std::byte> label) const override;
 
 private:
@@ -229,6 +234,10 @@ private:
   // state() is the disk copy. Null when the quota cannot admit another
   // state, with nothing staged. The engine starts one state write at a time
   // (StateCache::startWrite), so the staging copy is free here.
+  // persist() and persistPastBudget()'s write, once each has checked what
+  // the tier takes.
+  [[nodiscard]] std::unique_ptr<StateOffload>
+  startPersist(std::function<void()> completion) const;
   [[nodiscard]] static std::unique_ptr<StateOffload>
   write(const std::shared_ptr<SlotFile> &file,
         const std::shared_ptr<StateStaging> &staging,

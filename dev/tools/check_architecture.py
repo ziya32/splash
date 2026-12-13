@@ -458,8 +458,11 @@ NOTE_ALLOWANCE: dict[str, int] = {
 # (RuntimeResourcesConfig::pleFileCache). The requested replay tail adds 78:
 # the field in the frame and the engine request, the page its plan publishes,
 # that page classified as the replay point and its place among the states that
-# keep a lane's checkpoint.
-ENGINE_LINE_BUDGET = 35_689
+# keep a lane's checkpoint. Pinned openings add 557: the pin and its victim
+# exemptions, its label in the persistent namespace and its write-budget
+# exception, a read-only request's plan, claims and spill room, and the
+# opening-status frame the server asks.
+ENGINE_LINE_BUDGET = 36_324
 C_LIKE_SUFFIXES = SOURCE_SUFFIXES | {".swift"}
 HASH_COMMENT_SUFFIXES = {"", ".sh", ".bash", ".fish", ".mk", ".yml", ".yaml", ".toml"}
 C_LIKE_COMMENT = re.compile(
