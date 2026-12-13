@@ -2791,6 +2791,10 @@ void testAPinnedOpeningComesBackAfterARestart() {
               process.tier.demotions == before &&
               process.cache.openingPresent(head, {}, 7, 9),
           "an idle release did not give the pin's RAM back");
+  // The next request of the opening takes the state's RAM back.
+  require(process.cache.pinOpening(blocks[3], head, {}, 7, 9) &&
+              process.cache.snapshot().stateCache.pinned == 1,
+          "the pin did not take its state again after an idle release");
   // The state's label carries the pin's registration.
   const auto labelled = process.stateLabels();
   require(labelled.size() == 1, "the pinned state left no labelled copy");

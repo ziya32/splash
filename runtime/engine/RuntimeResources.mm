@@ -66,7 +66,7 @@ void requireStartupHeadroom(const MemoryGovernor::HostMemoryProvider &hostMemory
 // change to either, such as a fix to a kernel that writes KV or state or a
 // change to the block identities its labels record (blockIdentity), bumps
 // it, so that no start takes back copies of the old one.
-constexpr uint32_t kPersistentCacheFormat = 2;
+constexpr uint32_t kPersistentCacheFormat = 3;
 // How long a start waits for the cache directory another process holds: one
 // that is closing has finished its flush, or been stopped by the server, by
 // then (supervision::kStop).
