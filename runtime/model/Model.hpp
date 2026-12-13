@@ -66,10 +66,19 @@ enum RequestFlag : uint32_t {
   // The start is a message header whose token before the last names the recipient. Needs RequestThinkingReturns and a
   // start of at least 2 tokens.
   RequestThinkingHeader = 1U << 4,
+  // The request asks the engine to pin its opening, the state at its head's
+  // boundary and its chain's KV pages, past the request (the server's
+  // pin_prefix).
+  RequestPinPrefix = 1U << 6,
+  // The request may read and restore the cache but publishes nothing: no
+  // restore point, history point, stable or shared tail, copy ahead,
+  // demotion or abort store (the server's cache_read_only).
+  RequestCacheReadOnly = 1U << 7,
 };
 
 inline constexpr uint32_t kRequestFlagBits =
-    RequestIgnoreEndOfSequence | RequestStrictThinking | RequestThinkingReturns | RequestThinkingHeader;
+    RequestIgnoreEndOfSequence | RequestStrictThinking | RequestThinkingReturns |
+    RequestThinkingHeader | RequestPinPrefix | RequestCacheReadOnly;
 
 // In the native request frame's order. The defaults select greedily and change no logits.
 struct SamplingParameters final {

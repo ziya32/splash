@@ -30,6 +30,10 @@ constexpr uint64_t kStatusRequestFixedBytes = 8;
 constexpr uint64_t kReleaseRequestFixedBytes = 8;
 constexpr uint64_t kGpuShareFixedBytes = 12;
 constexpr uint64_t kImagePixelsFixedBytes = 12;
+// Correlation id, cache salt, opening identity halves, head token count.
+constexpr uint64_t kOpeningStatusRequestFixedBytes = 44;
+// Correlation id, present.
+constexpr uint64_t kOpeningStatusFixedBytes = 9;
 constexpr uint64_t kReadyFixedBytes = 21;
 constexpr uint64_t kStartFixedBytes = 27;
 constexpr uint64_t kPromptProgressFixedBytes = 20;
@@ -104,8 +108,13 @@ std::optional<PayloadBounds> payloadBounds(FrameType type,
     // At most the largest image, or a video's group of such frames.
     return bounded(kImagePixelsFixedBytes + 1,
                    kImagePixelsFixedBytes + ops::imagePixelBytes(ops::kMaximumImagePatches, 1,
-                                                                 limits.imagePatchPixels) *
+                                                                limits.imagePatchPixels) *
                                                 (limits.videoPool ? ops::kVideoGroupFrames : 1));
+  case FrameType::OpeningStatusRequest:
+    // The head tokens are a prompt's prefix, bounded by its limit.
+    return bounded(kOpeningStatusRequestFixedBytes,
+                   kOpeningStatusRequestFixedBytes +
+                       4 * uint64_t{limits.maxPromptTokens});
   default:
     // The engine never receives an event.
     return std::nullopt;
@@ -600,6 +609,11 @@ validate(const StartFailedEvent &event, const ProtocolLimits &limits) {
 }
 
 std::optional<ProtocolIssue>
+validate(const OpeningStatusEvent &, const ProtocolLimits &) {
+  return std::nullopt;
+}
+
+std::optional<ProtocolIssue>
 validate(const StatusJsonEvent &event, const ProtocolLimits &limits) {
   if (event.json.empty() || event.json.size() > limits.maxStatusJsonBytes) {
     return invalidEvent(IssueCode::LimitExceeded, 0,
@@ -748,6 +762,13 @@ Writer encode(const StatusJsonEvent &event) {
                               kStatusJsonFixedBytes + event.json.size());
   writer.u64(event.correlationId);
   writer.text(event.json);
+  return writer;
+}
+
+Writer encode(const OpeningStatusEvent &event) {
+  Writer writer = frameWriter(FrameType::OpeningStatus, kOpeningStatusFixedBytes);
+  writer.u64(event.correlationId);
+  writer.u8(event.present);
   return writer;
 }
 
@@ -945,6 +966,34 @@ ProtocolResult<ClientMessage> decodeControl(const Frame &frame, const char *name
   return success(ClientMessage{request});
 }
 
+ProtocolResult<ClientMessage> decodeOpeningStatusRequest(const Frame &frame,
+                                                         const ProtocolLimits &limits) {
+  Reader reader(frame.payload);
+  OpeningStatusRequestFrame request;
+  uint32_t headCount = 0;
+  if (!reader.u64(request.correlationId) || !reader.u64(request.cacheSalt.lo) ||
+      !reader.u64(request.cacheSalt.hi) || !reader.u64(request.openingLo) ||
+      !reader.u64(request.openingHi) || !reader.u32(headCount)) {
+    return failure<ClientMessage>(
+        makeIssue(FailureClass::ProtocolFatal, IssueCode::InvalidPayloadLength,
+                  0, "opening status request fixed payload is truncated"));
+  }
+  if (!headCount || headCount > limits.maxPromptTokens) {
+    return failure<ClientMessage>(
+        makeIssue(FailureClass::ProtocolFatal, IssueCode::LimitExceeded, 0,
+                  "opening status head token count is outside its bounds"));
+  }
+  uint64_t expectedBytes = 0;
+  if (!checkedMultiply(headCount, sizeof(uint32_t), expectedBytes) ||
+      reader.remaining() != expectedBytes ||
+      !reader.words(headCount, request.headTokens)) {
+    return failure<ClientMessage>(
+        makeIssue(FailureClass::ProtocolFatal, IssueCode::InvalidPayloadLength,
+                  0, "opening status head token count does not match the payload"));
+  }
+  return success(ClientMessage{std::move(request)});
+}
+
 ProtocolResult<ClientMessage> decodeGpuShare(const Frame &frame) {
   Reader reader(frame.payload);
   GpuShareFrame share;
@@ -973,6 +1022,8 @@ std::string_view frameTypeName(FrameType type) {
     return "status_request";
   case FrameType::ReleaseRequest:
     return "release_request";
+  case FrameType::OpeningStatusRequest:
+    return "opening_status_request";
   case FrameType::Stop:
     return "stop";
   case FrameType::GpuShare:
@@ -1001,6 +1052,8 @@ std::string_view frameTypeName(FrameType type) {
     return "warming";
   case FrameType::PixelsRequest:
     return "pixels_request";
+  case FrameType::OpeningStatus:
+    return "opening_status";
   }
   return "unknown";
 }
@@ -1118,6 +1171,8 @@ ProtocolResult<ClientMessage> decodeFrame(Frame &&frame,
       return decodeControl<StatusRequestFrame>(frame, "status");
     case FrameType::ReleaseRequest:
       return decodeControl<ReleaseRequestFrame>(frame, "release");
+    case FrameType::OpeningStatusRequest:
+      return decodeOpeningStatusRequest(frame, limits);
     case FrameType::Stop:
       return decodeRequestEnd<StopFrame>(frame);
     case FrameType::GpuShare:

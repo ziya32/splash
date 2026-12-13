@@ -78,6 +78,11 @@ _STATUS_JSON = struct.Struct("<Q")
 _START_FAILED = struct.Struct("<BBQQII")
 # Steps done, steps.
 _WARMING = struct.Struct("<II")
+# Correlation id, the request's cache salt, the opening's identity of the
+# settings its head does not carry, and the head token count.
+_OPENING_STATUS_REQUEST = struct.Struct("<QQQQQI")
+# Correlation id, present.
+_OPENING_STATUS = struct.Struct("<QB")
 
 assert (
     array.array("I").itemsize == 4
@@ -94,6 +99,8 @@ assert _ERROR.size == 27
 assert _STATUS_JSON.size == 8
 assert _START_FAILED.size == 26
 assert _WARMING.size == 8
+assert _OPENING_STATUS_REQUEST.size == 44
+assert _OPENING_STATUS.size == 9
 
 REQUEST_FIXED_BYTES = _REQUEST.size
 
@@ -107,6 +114,7 @@ class FrameType(IntEnum):
     STOP = 0x0006
     GPU_SHARE = 0x0007
     IMAGE_PIXELS = 0x0008
+    OPENING_STATUS_REQUEST = 0x0009
 
     READY = 0x0100
     START = 0x0101
@@ -119,6 +127,7 @@ class FrameType(IntEnum):
     START_FAILED = 0x0109
     WARMING = 0x010A
     PIXELS_REQUEST = 0x010B
+    OPENING_STATUS = 0x010C
 
 
 # The frame types the engine sends; the others are the server's.
@@ -135,6 +144,7 @@ _EVENT_TYPES = frozenset(
         FrameType.START_FAILED,
         FrameType.WARMING,
         FrameType.PIXELS_REQUEST,
+        FrameType.OPENING_STATUS,
     }
 )
 
@@ -227,6 +237,12 @@ class RequestFlag(IntFlag):
     # The thinking opens with a header whose token before the last names the
     # recipient. Needs THINKING_RETURNS and a start of at least 2 tokens.
     THINKING_HEADER = 1 << 4
+    # The request asks the engine to pin its opening, the state at its head's
+    # boundary and its chain's KV pages, past the request (pin_prefix).
+    PIN_PREFIX = 1 << 6
+    # The request may read and restore the cache but publishes nothing
+    # (cache_read_only).
+    CACHE_READ_ONLY = 1 << 7
 
 
 # Set by the request frame itself when some span holds more than one frame:
@@ -369,6 +385,20 @@ class MaskResponseFrame:
 @dataclass(slots=True, frozen=True)
 class StatusRequestFrame:
     correlation_id: int
+
+
+@dataclass(slots=True, frozen=True)
+class OpeningStatusRequestFrame:
+    """Whether a pin is held for an opening: its cache salt, the identity of
+    the settings its head does not carry (model, template, thinking), and the
+    exact head tokens up to the engine's page boundary. Answered by an
+    OpeningStatus event with the same correlation id."""
+
+    correlation_id: int
+    cache_salt: int
+    opening_lo: int
+    opening_hi: int
+    head_tokens: tuple[int, ...] = ()
 
 
 @dataclass(slots=True, frozen=True)
@@ -547,6 +577,16 @@ class StatusJsonEvent:
     json: bytes
 
 
+@dataclass(slots=True, frozen=True)
+class OpeningStatusEvent:
+    """Whether the engine holds a pin for the opening an
+    OpeningStatusRequestFrame names: in RAM, on the SSD cache, or restored by
+    a restart over a surviving cache namespace."""
+
+    correlation_id: int
+    present: bool
+
+
 # The values must match the engine's.
 class StartFailureKind(IntEnum):
     INTERNAL = 0
@@ -591,6 +631,7 @@ ClientMessage: TypeAlias = (
     | StopFrame
     | GpuShareFrame
     | ImagePixelsFrame
+    | OpeningStatusRequestFrame
 )
 EngineEvent: TypeAlias = (
     ReadyEvent
@@ -604,6 +645,7 @@ EngineEvent: TypeAlias = (
     | StartFailedEvent
     | WarmingEvent
     | PixelsRequestEvent
+    | OpeningStatusEvent
 )
 
 
@@ -697,6 +739,11 @@ def _payload_bounds(frame_type: FrameType) -> tuple[int, int]:
         case FrameType.IMAGE_PIXELS:
             # The engine checks the exact size: the frame does not name the patch side.
             bounds = (_IMAGE_PIXELS.size + 1, MAX_FRAME_PAYLOAD_BYTES)
+        case FrameType.OPENING_STATUS_REQUEST:
+            bounds = (
+                _OPENING_STATUS_REQUEST.size,
+                _OPENING_STATUS_REQUEST.size + MAX_PROMPT_TOKENS * 4,
+            )
         case FrameType.READY:
             # The number of stop tokens is not limited here.
             bounds = (_READY.size, MAX_FRAME_PAYLOAD_BYTES)
@@ -727,6 +774,8 @@ def _payload_bounds(frame_type: FrameType) -> tuple[int, int]:
                 _PIXELS_REQUEST.size + 4,
                 _PIXELS_REQUEST.size + MAX_IMAGE_SPANS * 4,
             )
+        case FrameType.OPENING_STATUS:
+            bounds = (_OPENING_STATUS.size, _OPENING_STATUS.size)
     return bounds[0], min(bounds[1], MAX_FRAME_PAYLOAD_BYTES)
 
 
@@ -868,6 +917,27 @@ def _image_pixels_frame(pixels: ImagePixelsFrame) -> bytearray:
     return frame
 
 
+def _opening_status_request_frame(request: OpeningStatusRequestFrame) -> bytearray:
+    head = array.array("I", request.head_tokens)
+    payload_bytes = _OPENING_STATUS_REQUEST.size + 4 * len(head)
+    frame = _frame(FrameType.OPENING_STATUS_REQUEST, payload_bytes)
+    _OPENING_STATUS_REQUEST.pack_into(
+        frame,
+        FRAME_HEADER_BYTES,
+        request.correlation_id,
+        request.cache_salt & 0xFFFFFFFFFFFFFFFF,
+        request.cache_salt >> 64,
+        request.opening_lo,
+        request.opening_hi,
+        len(head),
+    )
+    with memoryview(frame) as view:
+        view[FRAME_HEADER_BYTES + _OPENING_STATUS_REQUEST.size :] = memoryview(
+            head
+        ).cast("B")
+    return frame
+
+
 # What may differ between a request and its retry; the seed is random unless
 # the client sets it.
 _UNFINGERPRINTED = frozenset(
@@ -915,6 +985,8 @@ def serialize_message(message: ClientMessage) -> bytearray:
             return _fixed_frame(
                 FrameType.RELEASE_REQUEST, _CORRELATION, message.correlation_id
             )
+        if isinstance(message, OpeningStatusRequestFrame):
+            return _opening_status_request_frame(message)
         if isinstance(message, StopFrame):
             return _fixed_frame(FrameType.STOP, _REQUEST_END, message.request_id)
         if isinstance(message, GpuShareFrame):
@@ -1303,6 +1375,14 @@ def _decode_event(frame: Frame) -> EngineEvent:
             CapacityLimit(limit),
             fits_tokens,
         )
+    if frame_type is FrameType.OPENING_STATUS:
+        correlation_id, present = _OPENING_STATUS.unpack(payload)
+        if present > 1:
+            _fatal(
+                IssueCode.INVALID_ENUM_VALUE,
+                "opening status present must be a boolean",
+            )
+        return OpeningStatusEvent(correlation_id, bool(present))
     if frame_type is FrameType.STATUS_JSON:
         (correlation_id,) = _STATUS_JSON.unpack_from(payload)
         json = payload[_STATUS_JSON.size :]

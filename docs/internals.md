@@ -1746,6 +1746,11 @@ stdout. `runtime/engine/Protocol.hpp` gives every layout, `server/protocol.py`
 mirrors it, and `protocol_golden.txt` pins both, so the two must be of one
 version. Undefined flag bits are refused.
 
+The engine receives `ignore_eos` as bit 0 of the request frame's flags word,
+`return_progress` as bit 1, the thinking header as bit 4, the image spans'
+frame counts as bit 5, `pin_prefix` as bit 6 and `cache_read_only` as bit 7;
+the word rejects undefined bits.
+
 ### From start to stop
 
 The engine opens its transport before it reads its command line, so that every
