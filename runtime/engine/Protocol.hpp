@@ -289,8 +289,9 @@ struct OpeningStatusEvent {
 
 // Asks whether the engine holds a pin for an opening: its cache salt, the
 // 128-bit identity of the settings its head does not carry (the model, the
-// server's template and the thinking setting), and the exact head tokens up
-// to the engine's page boundary. The answer is an OpeningStatus event with
+// server's template and the thinking setting), and the opening's exact head
+// tokens, which the engine rounds to its page boundary as it rounds a
+// request's. The answer is an OpeningStatus event with
 // the same correlation id. The engine reads its pin set; it runs no model
 // and prefills nothing.
 struct OpeningStatusRequestFrame {

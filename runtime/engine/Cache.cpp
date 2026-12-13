@@ -4679,36 +4679,41 @@ std::deque<Cache::OpeningPin>::iterator Cache::findPin(const OpeningFingerprint 
   });
 }
 
-void Cache::releasePinRam(OpeningPin &pin) {
+void Cache::releasePinProtection(OpeningPin &pin) {
   if (!std::exchange(pin.ramHeld, false))
     return;
   pin.lease.reset();
   for (const uint64_t block : pin.chain)
     if (kv_.contains(block))
       kv_.releaseActive(block);
+}
+
+void Cache::releasePinRam(OpeningPin &pin) {
+  // Only an idle engine's host pass frees a pin's RAM, and only once its
+  // whole point is on the SSD; a pin released during traffic keeps its
+  // pages, which the reclaim may take as any ordinary page's once unpinned.
+  if (!pinsIdle_ || !persistent_ || !pointLanded(pin.block))
+    return;
+  releasePinProtection(pin);
   // The copy this pin wrote holds every page whole (pointParts), so the RAM
   // can go without a demotion: the state's first, then the pages, deepest
-  // first. A page another request still holds stays for it.
+  // first. A page another request still holds, or a point's tail in RAM
+  // still reads, waits for its own release: an idle engine retries this as
+  // they leave.
   // A second pin may share these blocks (a thinking change keeps the head's
-  // tokens): its lease keeps the state, and its pages stay for it.
+  // tokens); one that still holds RAM keeps the state and pages for both.
   const auto anotherPin = [&](uint64_t block) {
     return std::ranges::any_of(pins_, [&](const OpeningPin &other) {
-      return &other != &pin &&
+      return &other != &pin && other.ramHeld &&
              std::ranges::find(other.chain, block) != other.chain.end();
     });
   };
-  // Only a whole copy holds the point without its RAM: one a pin could not
-  // write leaves its pages to the ordinary reclaim, and a cache with no tier
-  // has no copy to free a page through.
-  if (!persistent_ || !pointLanded(pin.block))
-    return;
-  if (!anotherPin(pin.block) && states_.stateResident(pin.block))
+  if (!anotherPin(pin.block) && !states_.inUse(pin.block) &&
+      states_.stateResident(pin.block))
     static_cast<void>(states_.reclaim(pin.block));
   for (auto block = pin.chain.rbegin(); block != pin.chain.rend(); ++block) {
     if (!kv_.contains(*block) || kv_.page(*block) == KvCache::noPage || !kv_.residentLeaf(*block))
       continue;
-    // Another point's tail in RAM reads its window unit, and another pin
-    // holds the page: each waits for its own release.
     if (kv_.windowPins(*block) || anotherPin(*block) ||
         (*block == pin.block && states_.stateResident(*block)))
       continue;
@@ -4731,7 +4736,7 @@ std::deque<Cache::OpeningPin>::iterator Cache::dropPin(std::deque<Cache::Opening
                                        survivor->salt}
                             : StatePin{});
   }
-  releasePinRam(*pin);
+  releasePinProtection(*pin);
   for (const uint64_t block : pin->chain) {
     if (!kv_.contains(block))
       continue;
