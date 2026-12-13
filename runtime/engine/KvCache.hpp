@@ -532,6 +532,27 @@ public:
   // child, user, holder or transfer.
   void erasePoisonedLeaf(uint64_t blockId) noexcept;
 
+  // The block is pinned for an opening (Cache::pinOpening): its copy and its
+  // window unit wait in no replacement order, so no quota, reclaim or idle
+  // release gives them up. A reference count: two pins may share a chain's
+  // block.
+  void pin(uint64_t blockId) {
+    Block &entry = block(blockId);
+    if (entry.pins == std::numeric_limits<uint32_t>::max())
+      throw std::overflow_error("KV cache pin count overflowed");
+    ++entry.pins;
+    historyChanged(blockId, Change::Copy);
+    reindex(entry);
+  }
+  void unpin(uint64_t blockId) {
+    auto found = blocks_.find(blockId);
+    if (found == blocks_.end() || !found->second.pins)
+      std::terminate();
+    --found->second.pins;
+    historyChanged(blockId, Change::Copy);
+    reindex(found->second);
+  }
+  [[nodiscard]] bool pinned(uint64_t blockId) const { return block(blockId).pins != 0; }
   // Oldest resident leaf (no resident children) that no request uses, of
   // any kind (LeafKind). Pass the previous candidate to continue the scan.
   [[nodiscard]] std::optional<CacheEvictionCandidate>
@@ -613,6 +634,8 @@ public:
     StateMarks state;
     bool stateInRam = false;
     uint32_t wanted = 0;
+    // Openings pinned at this block (Cache::pinOpening).
+    uint32_t pins = 0;
     bool resumePoint = false;
     friend bool operator==(const Marks &, const Marks &) = default;
   };
@@ -705,6 +728,8 @@ private:
     // leaf (LeafKind).
     bool stateInRam = false;
     uint32_t wanted = 0;
+    // Openings pinned at this block (Cache::pinOpening).
+    uint32_t pins = 0;
     bool resumePoint = false;
     Keeps keepsHere = 0;
     Keeps keeps = 0;

@@ -306,7 +306,7 @@ bool StateCache::onDisk(uint64_t kvBlock) const noexcept {
   return found != entries_.end() && found->second.disk != nullptr;
 }
 
-PersistStatus StateCache::persist(uint64_t kvBlock, bool makeRoom) {
+PersistStatus StateCache::persist(uint64_t kvBlock, bool makeRoom, bool pin) {
   const auto found = entries_.find(kvBlock);
   if (found == entries_.end() || found->second.invalid)
     return PersistStatus::Unneeded;
@@ -316,13 +316,15 @@ PersistStatus StateCache::persist(uint64_t kvBlock, bool makeRoom) {
   if (pending_)
     return PersistStatus::Busy;
   // The cache asked the write budget first (Cache::persist): a file that
-  // takes no write now keeps nothing more.
-  if (!entry.ram->canPersist())
+  // takes no write now keeps nothing more. A pinned opening's copy passes a
+  // spent write budget (Cache::pinOpening); its slot is the file's to admit.
+  if (pin ? !entry.ram->canPersistPastBudget() : !entry.ram->canPersist())
     return PersistStatus::Refused;
   std::shared_ptr<const CompositeState> source = entry.ram;
   std::unique_ptr<StateOffload> transfer =
-      startWrite(kvBlock, [&source](std::function<void()> done) {
-        return source->persist(std::move(done));
+      startWrite(kvBlock, [&source, pin](std::function<void()> done) {
+        return pin ? source->persistPastBudget(std::move(done))
+                   : source->persist(std::move(done));
       }, makeRoom, true);
   if (!transfer)
     return PersistStatus::Refused;
@@ -330,6 +332,21 @@ PersistStatus StateCache::persist(uint64_t kvBlock, bool makeRoom) {
   labelDisk(kvBlock, entry);
   reindex(kvBlock, entry);
   return PersistStatus::Started;
+}
+
+StatePin StateCache::pin(uint64_t kvBlock) const noexcept {
+  const auto found = entries_.find(kvBlock);
+  return found == entries_.end() || found->second.invalid ? StatePin{} : found->second.pin;
+}
+
+void StateCache::setPin(uint64_t kvBlock, StatePin pin) {
+  const auto found = entries_.find(kvBlock);
+  if (found == entries_.end() || found->second.invalid)
+    return;
+  Entry &entry = found->second;
+  entry.pin = pin;
+  if (entry.disk)
+    labelDisk(kvBlock, entry);
 }
 
 void StateCache::relabel() const {
@@ -583,7 +600,7 @@ void StateCache::invalidate(uint64_t kvBlock) noexcept {
 }
 
 void StateCache::adoptDisk(uint64_t kvBlock, std::shared_ptr<const CompositeState> state,
-                           uint64_t lastUsed, bool checkpoint) {
+                           uint64_t lastUsed, bool checkpoint, StatePin pin) {
   if (!state || !state->bytes() || state->residentBytes())
     throw std::invalid_argument("an adopted composite state is a disk copy");
   if (!kv_.contains(kvBlock) || entries_.contains(kvBlock))
@@ -596,6 +613,7 @@ void StateCache::adoptDisk(uint64_t kvBlock, std::shared_ptr<const CompositeStat
     kv_.noteState(kvBlock);
   }
   entry.disk = std::move(state);
+  entry.pin = pin;
   diskBytes_ += entry.disk->bytes();
   kv_.countDiskState(kvBlock, true);
   entry.lastUsed = lastUsed;
@@ -833,7 +851,9 @@ void StateCache::labelDisk(uint64_t kvBlock, const Entry &target) const {
     return;
   target.disk->label(encodeLabel(StateLabel{
       kvBlock, target.lastUsed, kv_.chainLength(kvBlock) * KvCache::pageTokens,
-      target.checkpoint ? 1u : 0u}));
+      target.checkpoint ? 1u : 0u, target.pin.lo, target.pin.hi,
+      target.pin.identityLo, target.pin.identityHi, target.pin.headTokens, 0,
+      target.pin.salt.lo, target.pin.salt.hi}));
 }
 
 // RAM copies wait for eviction in one order per class: checkpoints,
@@ -853,7 +873,9 @@ void StateCache::reindex(uint64_t kvBlock, Entry &target) noexcept {
       (used ? inUseWrites_ : target.checkpoint ? checkpointWrites_ : ordinaryWrites_)
           .link(target.writeNode, target.lastUsed, kvBlock);
   }
-  if (target.disk && !writing(kvBlock) && !target.pins && !target.invalid)
+  // A pinned opening's copy waits in no replacement order, as its pin's KV
+  // does (KvCache::orders), and neither does a copy a lease pins.
+  if (target.disk && !writing(kvBlock) && !target.pins && !kv_.pinned(kvBlock) && !target.invalid)
     (target.ram ? duplicates_ : used ? inUseOnDisk_ : diskOnly_)
         .link(target.diskNode, std::max(target.lastUsed, target.copyUsed), kvBlock);
   kv_.setStateMarks(kvBlock, marks(kvBlock, target), target.ram != nullptr);
