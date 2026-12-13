@@ -17,6 +17,8 @@ CHAT_GENERATION_FIELDS = (
     "seed",
     "priority",
     "cache_salt",
+    "pin_prefix",
+    "cache_read_only",
 )
 # The fields a chat-shaped dialect (Messages, Responses) forwards to the
 # Chat body it converts to: Chat's generation fields plus the replay tail,
@@ -75,7 +77,19 @@ def generation(body):
         raise APIError(
             400, "return_progress requires stream: true and must be a boolean"
         )
-    flags = wire.RequestFlag.RETURN_PROGRESS if progress else wire.RequestFlag(0)
+    pin_prefix = body.get("pin_prefix", False)
+    if not isinstance(pin_prefix, bool):
+        raise APIError(400, "pin_prefix must be a boolean")
+    cache_read_only = body.get("cache_read_only", False)
+    if not isinstance(cache_read_only, bool):
+        raise APIError(400, "cache_read_only must be a boolean")
+    flags = wire.RequestFlag(0)
+    if progress:
+        flags |= wire.RequestFlag.RETURN_PROGRESS
+    if pin_prefix:
+        flags |= wire.RequestFlag.PIN_PREFIX
+    if cache_read_only:
+        flags |= wire.RequestFlag.CACHE_READ_ONLY
     return stream, flags
 
 
