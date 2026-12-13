@@ -328,6 +328,8 @@ Responses' `cache_write_tokens` is always 0, and Messages has no
 `cache_creation_input_tokens`: caching costs nothing. Beside the cached tokens
 stand:
 
+- `pinned_tokens`: the opening tokens a pin served, the opening's head
+  boundary, or 0 when no pin served this request;
 - `prefix_tokens`: how far the prompt matched the cache; what lies past
   `cached_tokens` was read again;
 - `state_source`: `"memory"`, `"disk"` or null;

@@ -216,6 +216,9 @@ struct StartFound {
   ReuseEnd reuseEnd = ReuseEnd::NothingMatched;
   // The end of the matched KV, the tokens read again or those the failed read would have restored, by reuseEnd.
   uint32_t reuseEndTokens = 0;
+  // The opening tokens a pin served this start: its head's boundary when the
+  // request resumed from a pin, 0 otherwise.
+  uint32_t pinnedTokens = 0;
 };
 
 // A completed command, one pass of a prefill command, or an image unit, which has no input tokens.

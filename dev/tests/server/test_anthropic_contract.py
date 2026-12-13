@@ -1064,6 +1064,7 @@ class AnthropicHTTPContractTest(HarnessTestCase):
             {
                 "input_tokens": 1,
                 "cache_read_input_tokens": 1,
+                "pinned_tokens": 0,
                 "prefix_tokens": 1,
                 "state_source": "memory",
                 "lost_state": False,

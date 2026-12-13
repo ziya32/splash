@@ -1354,11 +1354,14 @@ KvCache::Orders KvCache::orders(const Block &entry) const noexcept {
   // A pinned opening's copy, and its window unit, wait in no replacement
   // order: neither a full quota nor an idle release gives them up. Its pages
   // are its holder's to keep (retainActive) while the pin holds a RAM copy,
-   // and a reclaim's own after an idle release flushed it, the copy staying.
-   const bool pinned = entry.pins != 0;
-   if (paged && !entry.residentChildren && !used)
-     result.leaf = leafOrder(leafKind(entry));
-   if (!pinned) {
+  // and a reclaim's own after an idle release flushed it, the copy staying.
+  const bool pinned = entry.pins != 0;
+  // A pinned opening's block is no leaf a walk may take, before or after its
+  // holder flushed the RAM: the pin's copy is whole, and an idle release
+  // drops the pages itself (Cache::releasePinRam), never as a reclaim.
+  if (paged && !entry.residentChildren && !used && !pinned)
+    result.leaf = leafOrder(leafKind(entry));
+  if (!pinned) {
     result.unwritten = unwrittenUnit(entry);
     result.unneededWindow = windowCopied(entry) && !entry.copyPins && !used;
   }
