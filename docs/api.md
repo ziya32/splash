@@ -100,6 +100,28 @@ Completions, text completions, Responses and Messages share these fields:
   and refuses a non-zero value. Counting,
   scoring and judgment requests do not generate from a chat generation prompt
   and ignore `replay_tail_tokens`.
+- `pin_prefix`: a boolean, false or absent by default. A chat-shaped request
+  whose prompt starts with a system message or tools asks the engine to pin
+  its opening — the system prompt and tools up to the head boundary, rounded
+  to the engine's 32-token page — and the opening's chain of KV pages, past
+  the request: no other traffic offers them as a victim, and an idle release
+  keeps their SSD copy. A pinned request restores the opening when the cache
+  holds it and otherwise prefills to the boundary and publishes it; a later
+  request with the same opening restores it. The engine holds at most four
+  openings per model, and a fifth releases the oldest pin, which becomes an
+  ordinary entry; a deeper head supersedes the shallower pin at once, and a
+  pin the cache cannot hold is not held and is logged. Only a warm-up sets
+  this field: a turn restores the pin as an ordinary cache hit.
+- `cache_read_only`: a boolean, false or absent by default. The request may
+  read and restore cached prompts, states and the pinned opening, and
+  publishes nothing: no restore point, history point, stable or shared tail,
+  copy ahead, demotion or abort store. Its own KV pages leave memory without
+  a demotion, and a suspended or reclaimed one replays or recomputes; room
+  for it is never made by demoting or evicting a foreground point, so where
+  that room cannot be found the request waits or is refused. A spill of its
+  active KV takes only room the pin does not hold and no request's point
+  needs. Idle ZONE and DREAM work sets it; JOB work keeps caching. A request
+  naming both flags pins nothing: a pin is a publication.
 
 Chat Completions also takes `messages`, whose system and developer messages may
 carry `tools` of their own, `tools`, `tool_choice` and `parallel_tool_calls`
