@@ -232,6 +232,9 @@ struct StartFound {
   bool lostState = false;
   ReuseEnd reuseEnd = ReuseEnd::NothingMatched;
   uint32_t reuseEndTokens = 0;
+  // The opening tokens a pin served this start: its head's boundary when the
+  // request resumed from a pin, 0 otherwise.
+  uint32_t pinnedTokens = 0;
 };
 
 class EngineEventSink {

@@ -330,6 +330,7 @@ class Plan:
         matched_tokens=1,
         logits=None,
         start=None,
+        pinned_tokens=0,
     ):
         self.batches = list(batches)
         self.reason = reason
@@ -341,7 +342,8 @@ class Plan:
         # What the start found beside matched_tokens: prefix tokens, state
         # source and lost state; by default the matched prefix, in RAM. Its
         # reuse end follows from them, as the engine's does without a failed
-        # read: nothing matched, KV past the state, or the prefix's end.
+        # read: nothing matched, KV past the state, or the prefix's end. The
+        # opening tokens a pin served follow them.
         prefix, source, lost = start or (
             matched_tokens,
             wire.StateSource.MEMORY if matched_tokens else wire.StateSource.NONE,
@@ -353,7 +355,7 @@ class Plan:
             end = (wire.ReuseEnd.KV_WITHOUT_STATE, prefix - matched_tokens)
         else:
             end = (wire.ReuseEnd.PREFIX_END, prefix)
-        self.start = (prefix, source, lost, *end)
+        self.start = (prefix, source, lost, *end, pinned_tokens)
         self.started = threading.Event()
         self.release = threading.Event()
         if not block:

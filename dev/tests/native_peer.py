@@ -89,7 +89,7 @@ def _event_payload(event: wire.EngineEvent) -> tuple[wire.FrameType, bytes]:
             )
         case wire.StartEvent():
             return wire.FrameType.START, struct.pack(
-                "<QIIIBBBI",
+                "<QIIIBBBII",
                 event.request_id,
                 event.lane,
                 event.matched_prompt_tokens,
@@ -98,6 +98,7 @@ def _event_payload(event: wire.EngineEvent) -> tuple[wire.FrameType, bytes]:
                 event.lost_state,
                 event.reuse_end,
                 event.reuse_end_tokens,
+                event.pinned_tokens,
             )
         case wire.PromptProgressEvent():
             return wire.FrameType.PROMPT_PROGRESS, struct.pack(

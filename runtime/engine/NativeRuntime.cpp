@@ -427,7 +427,8 @@ void NativeRuntime::started(uint64_t requestId, const engine::StartFound &found,
   RequestTelemetry &telemetry = telemetry_.at(requestId);
   telemetry.startedMilliseconds = config_.monotonicMilliseconds();
   send(protocol::StartEvent{requestId, lane, found.matchedPromptTokens, found.prefixTokens,
-                            found.stateSource, found.lostState, found.reuseEnd, found.reuseEndTokens});
+                            found.stateSource, found.lostState, found.reuseEnd, found.reuseEndTokens,
+                            found.pinnedTokens});
 }
 
 void NativeRuntime::promptProgress(uint64_t requestId,
