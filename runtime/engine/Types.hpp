@@ -95,6 +95,10 @@ struct EngineRequest final {
   std::vector<uint32_t> scoreTokens{};
   // RequestFlag bits.
   uint32_t flags = 0;
+  // The request pins its opening (RequestPinPrefix).
+  bool pinPrefix = false;
+  // The request publishes nothing (RequestCacheReadOnly).
+  bool cacheReadOnly = false;
   // Set only for a request whose thinking a budget caps.
   std::optional<ThinkingBudget> thinkingBudget;
   CacheSalt cacheSalt;
