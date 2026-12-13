@@ -101,6 +101,11 @@ struct EngineRequest final {
   bool pinPrefix = false;
   // The request publishes nothing (RequestCacheReadOnly).
   bool cacheReadOnly = false;
+  // The 128-bit identity of the opening's settings its head's tokens do not
+  // carry, which the server computes (frontend._opening_key); zero for a
+  // request that pins nothing.
+  uint64_t openingLo = 0;
+  uint64_t openingHi = 0;
   // Set only for a request whose thinking a budget caps.
   std::optional<ThinkingBudget> thinkingBudget;
   CacheSalt cacheSalt;

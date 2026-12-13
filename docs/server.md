@@ -1274,6 +1274,54 @@ probation: after two starts in a row fail within it, or one whose engine
 reports its own failure, the next start begins empty. `/status` reports all
 this under `disk` (`persistent`, `taken_back`).
 
+### Pinned openings
+
+A warm-up can ask the engine to pin a conversation's opening: the system prompt
+and tools up to the engine's head boundary, rounded to its 32-token page, and
+the chain of KV pages its state restores through. The request carries
+`pin_prefix` ([API](api.md#request-fields)), and the engine holds the pin past
+the request: no foreground store, no other request's demotion, no spilling
+request's KV write and no idle release offers the opening's state or KV as a
+victim. A pinned head is copied to the SSD cache at once, and a request that
+shares the opening restores it from the pin as an ordinary cache hit. The
+engine keeps at most four pins per model: a fifth releases the oldest, which
+becomes an ordinary entry, a different opening's pin is released the same way,
+and a deeper head of one opening supersedes its shallower pin at once. A pin
+with no state to hold, or one the quota cannot admit, is not held and the log
+says so; ordinary copies are given up in the cache's existing order to admit a
+pin, never another pin and never a point in use.
+
+A pin's quota is real: four openings take as much of `--max-cache-disk` as
+their KV and states do, which leaves a smaller quota less room for ordinary
+copies and can refuse a pin at a small one. The room stays reserved for it:
+ordinary writes are refused or take ordinary copies, while a pin never gives
+its room up for them. `--max-cache-disk-writes`, spent or not, does not stop a
+pin's first copy or the flush before an idle release: those are the one
+exception to the budget, a few copies per model, admitted past it; every other
+write stays gated as above.
+
+When `--idle-release` passes, or `POST /v1/memory/release` asks, the engine
+flushes a pin whose copy has not landed, then frees the cache's memory: the
+pin's RAM copy goes once the whole point is on the SSD (a pin whose copy cannot
+land first keeps its memory), and the next request restores it from the SSD.
+The pin's registration is the state's label in the [persistent
+cache](#persistent-cache)'s namespace, so a restart over a surviving namespace
+finds the pin present and the warm-up can skip; a namespace pruned after 14
+days unused, emptied after two failed starts, or a cache the start turned off
+is a cold start, and the next warm-up captures the opening again. A pin belongs
+to one model's cache: the app's and the phone agent's openings are the pins,
+and a specialist's or a subagent's opening is an ordinary cache entry.
+
+`POST /v1/opening/status` answers whether a pin is held, rendering the
+opening's head with the engine's template and tokenizer and reading the pin
+set alone: no model run and no prefill ([API](api.md#opening-status)).
+
+Idle ZONE and DREAM work sets `cache_read_only` instead ([API](api.md#request-fields)):
+the request may restore the pin and the conversation history, and publishes
+nothing, so its own KV pages leave memory without a demotion and it makes no
+room by demoting or evicting a point a request restores from. A spill of its
+active KV takes only room the pin does not hold and no request's point needs.
+
 ### KV on the SSD
 
 Qwen3.8-Flash-Next and Qwen4-35B-A3B attend only the blocks their index selects
