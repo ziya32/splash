@@ -39,6 +39,7 @@ enum class FrameType : uint16_t {
   Stop = 0x0006,
   GpuShare = 0x0007,
   ImagePixels = 0x0008,
+  OpeningStatusRequest = 0x0009,
 
   Ready = 0x0100,
   Start = 0x0101,
@@ -51,6 +52,7 @@ enum class FrameType : uint16_t {
   StartFailed = 0x0109,
   Warming = 0x010A,
   PixelsRequest = 0x010B,
+  OpeningStatus = 0x010C,
 };
 
 // Request errors reject one request while preserving the stream.  An
@@ -171,8 +173,8 @@ static_assert(kMaximumThinkingStartTokens - 2 <= SPLASH_EXCLUSION_CONTEXT_TOKENS
 
 // The request flags word holds the RequestFlag bits and these two: one asks
 // for PromptProgressEvents while the prompt prefills, the other says that
-// the request ends with its image spans' frame counts. Bit 4 is left to the
-// RequestFlag bits.
+// the request ends with its image spans' frame counts. Bits 4, 6 and 7 are
+// left to the RequestFlag bits.
 inline constexpr uint32_t kReturnProgressFlag = 1U << 1;
 inline constexpr uint32_t kSpanFramesFlag = 1U << 5;
 static_assert(!((kReturnProgressFlag | kSpanFramesFlag) & kRequestFlagBits));
@@ -229,6 +231,9 @@ struct RequestFrame {
 //                  count, u32 words, u32 forced tokens
 //   StatusRequest  u64 correlationId
 //   ReleaseRequest u64 correlationId
+//   OpeningStatusRequest u64 correlationId, u64 cacheSalt.lo, u64 cacheSalt.hi,
+//                  u64 opening identity low and high halves, u32 head token
+//                  count, the head tokens
 //   Stop           u64 requestId
 //   GpuShare       u64 correlationId, u32 percent
 //   ImagePixels    u64 requestId, u32 span index, the image's pixels
@@ -255,6 +260,7 @@ struct RequestFrame {
 //   StartFailed    u8 kind, u8 bound, u64 requiredBytes, u64 budgetBytes,
 //                  u32 planContextTokens, u32 message bytes, the message
 //   Warming        u32 stepsDone, u32 steps
+//   OpeningStatus  u64 correlationId, u8 present
 struct CancelFrame {
   uint64_t requestId = 0;
 
@@ -276,6 +282,31 @@ struct StatusRequestFrame {
   uint64_t correlationId = 0;
 
   bool operator==(const StatusRequestFrame &) const = default;
+};
+
+// Whether a pin for the opening is held: in RAM, on the SSD cache, or
+// restored by a restart over a surviving cache namespace.
+struct OpeningStatusEvent {
+  uint64_t correlationId = 0;
+  bool present = false;
+
+  bool operator==(const OpeningStatusEvent &) const = default;
+};
+
+// Asks whether the engine holds a pin for an opening: its cache salt, the
+// 128-bit identity of the settings its head does not carry (the model, the
+// server's template and the thinking setting), and the exact head tokens up
+// to the engine's page boundary. The answer is an OpeningStatus event with
+// the same correlation id. The engine reads its pin set; it runs no model
+// and prefills nothing.
+struct OpeningStatusRequestFrame {
+  uint64_t correlationId = 0;
+  engine::CacheSalt cacheSalt;
+  uint64_t openingLo = 0;
+  uint64_t openingHi = 0;
+  std::vector<uint32_t> headTokens;
+
+  bool operator==(const OpeningStatusRequestFrame &) const = default;
 };
 
 // Asks the engine to give its weights back now, as the idle release does, when
@@ -514,13 +545,15 @@ struct StartFailedEvent {
   bool operator==(const StartFailedEvent &) const = default;
 };
 
-using ClientMessage = std::variant<RequestFrame, CancelFrame, MaskResponseFrame,
-                                   StatusRequestFrame, ReleaseRequestFrame,
-                                   StopFrame, GpuShareFrame, ImagePixelsFrame>;
+using ClientMessage = std::variant<
+    RequestFrame, CancelFrame, MaskResponseFrame, StatusRequestFrame,
+    ReleaseRequestFrame, StopFrame, GpuShareFrame, ImagePixelsFrame,
+    OpeningStatusRequestFrame>;
 using EngineEvent =
     std::variant<ReadyEvent, StartEvent, PromptProgressEvent, TokensEvent,
                  MaskRequestEvent, DoneEvent, ErrorEvent, StatusJsonEvent,
-                 StartFailedEvent, WarmingEvent, PixelsRequestEvent>;
+                 StartFailedEvent, WarmingEvent, PixelsRequestEvent,
+                 OpeningStatusEvent>;
 
 struct Frame {
   FrameType type = FrameType::Request;

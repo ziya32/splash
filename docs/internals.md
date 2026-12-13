@@ -5028,8 +5028,10 @@ counters include:
 
 ## Native protocol
 
-The engine receives `ignore_eos` as bit 0 of the request frame's flags word and
-`return_progress` as bit 1; the word rejects undefined bits.
+The engine receives `ignore_eos` as bit 0 of the request frame's flags word,
+`return_progress` as bit 1, the thinking header as bit 4, the image spans'
+frame counts as bit 5, `pin_prefix` as bit 6 and `cache_read_only` as bit 7;
+the word rejects undefined bits.
 
 A request whose thinking a budget caps may carry a thinking budget: its tokens,
 the end tokens the engine selects where it runs out, the last of which closes
