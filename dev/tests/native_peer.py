@@ -12,6 +12,7 @@ _HEADER = struct.Struct("<4sHHQ")
 _REQUEST = struct.Struct("<QBBQQIIIffIffffQIIIQQIIIIII")
 _IMAGE_SPAN = struct.Struct("<IIIIIIQQ")
 _MASK_RESPONSE = struct.Struct("<QQII")
+_OPENING_STATUS_REQUEST = struct.Struct("<QQQQQI")
 _ID = struct.Struct("<Q")
 
 
@@ -151,6 +152,10 @@ def _event_payload(event: wire.EngineEvent) -> tuple[wire.FrameType, bytes]:
                 len(event.message),
                 event.code,
                 event.message,
+            )
+        case wire.OpeningStatusEvent():
+            return wire.FrameType.OPENING_STATUS, struct.pack(
+                "<QB", event.correlation_id, event.present
             )
         case wire.StatusJsonEvent():
             return wire.FrameType.STATUS_JSON, _ID.pack(
@@ -292,6 +297,23 @@ def decode_client_frame(
             return wire.ReleaseRequestFrame(*_ID.unpack(payload))
         case wire.FrameType.STOP:
             return wire.StopFrame(*_ID.unpack(payload))
+        case wire.FrameType.OPENING_STATUS_REQUEST:
+            (
+                correlation_id,
+                salt_lo,
+                salt_hi,
+                opening_lo,
+                opening_hi,
+                head_count,
+            ) = _OPENING_STATUS_REQUEST.unpack_from(payload)
+            head = _words(payload, _OPENING_STATUS_REQUEST.size, head_count)
+            return wire.OpeningStatusRequestFrame(
+                correlation_id,
+                salt_lo | (salt_hi << 64),
+                opening_lo,
+                opening_hi,
+                head,
+            )
     raise ValueError(f"frame type {frame_type:#06x} is not a client frame")
 
 

@@ -18,7 +18,7 @@
 // pins the bytes both sides agree on.
 namespace splash::protocol {
 
-inline constexpr uint16_t kProtocolVersion = 19;
+inline constexpr uint16_t kProtocolVersion = 20;
 // A frame is its header, the magic "SPLH", the u16 protocol version, the
 // u16 FrameType and the u64 payload length, then the payload.
 inline constexpr size_t kFrameHeaderBytes = 16;
@@ -37,6 +37,7 @@ enum class FrameType : uint16_t {
   StatusRequest = 0x0004,
   ReleaseRequest = 0x0005,
   Stop = 0x0006,
+  OpeningStatusRequest = 0x0007,
 
   Ready = 0x0100,
   Start = 0x0101,
@@ -48,6 +49,7 @@ enum class FrameType : uint16_t {
   PromptProgress = 0x0108,
   StartFailed = 0x0109,
   Warming = 0x010A,
+  OpeningStatus = 0x010B,
 };
 
 // Request errors reject one request while preserving the stream.  An
@@ -213,6 +215,9 @@ struct RequestFrame {
 //                  count, u32 words, u32 forced tokens
 //   StatusRequest  u64 correlationId
 //   ReleaseRequest u64 correlationId
+//   OpeningStatusRequest u64 correlationId, u64 cacheSalt.lo, u64 cacheSalt.hi,
+//                  u64 opening identity low and high halves, u32 head token
+//                  count, the head tokens
 //   Stop           u64 requestId
 //   Ready          u32 maxConcurrentRequests, u32 maxContextTokens, u8 vision,
 //                  u32 vocabularySize, u32 maskRows, u32 stop token count,
@@ -236,6 +241,7 @@ struct RequestFrame {
 //   StartFailed    u8 kind, u8 bound, u64 requiredBytes, u64 budgetBytes,
 //                  u32 planContextTokens, u32 message bytes, the message
 //   Warming        u32 stepsDone, u32 steps
+//   OpeningStatus  u64 correlationId, u8 present
 struct CancelFrame {
   uint64_t requestId = 0;
 
@@ -257,6 +263,31 @@ struct StatusRequestFrame {
   uint64_t correlationId = 0;
 
   bool operator==(const StatusRequestFrame &) const = default;
+};
+
+// Whether a pin for the opening is held: in RAM, on the SSD cache, or
+// restored by a restart over a surviving cache namespace.
+struct OpeningStatusEvent {
+  uint64_t correlationId = 0;
+  bool present = false;
+
+  bool operator==(const OpeningStatusEvent &) const = default;
+};
+
+// Asks whether the engine holds a pin for an opening: its cache salt, the
+// 128-bit identity of the settings its head does not carry (the model, the
+// server's template and the thinking setting), and the exact head tokens up
+// to the engine's page boundary. The answer is an OpeningStatus event with
+// the same correlation id. The engine reads its pin set; it runs no model
+// and prefills nothing.
+struct OpeningStatusRequestFrame {
+  uint64_t correlationId = 0;
+  engine::CacheSalt cacheSalt;
+  uint64_t openingLo = 0;
+  uint64_t openingHi = 0;
+  std::vector<uint32_t> headTokens;
+
+  bool operator==(const OpeningStatusRequestFrame &) const = default;
 };
 
 // Asks the engine to give its weights back now, as the idle release does, when
@@ -462,13 +493,14 @@ struct StartFailedEvent {
   bool operator==(const StartFailedEvent &) const = default;
 };
 
-using ClientMessage = std::variant<RequestFrame, CancelFrame, MaskResponseFrame,
-                                   StatusRequestFrame, ReleaseRequestFrame,
-                                   StopFrame>;
+using ClientMessage =
+    std::variant<RequestFrame, CancelFrame, MaskResponseFrame,
+                 StatusRequestFrame, ReleaseRequestFrame, StopFrame,
+                 OpeningStatusRequestFrame>;
 using EngineEvent =
     std::variant<ReadyEvent, StartEvent, PromptProgressEvent, TokensEvent,
                  MaskRequestEvent, DoneEvent, ErrorEvent, StatusJsonEvent,
-                 StartFailedEvent, WarmingEvent>;
+                 StartFailedEvent, WarmingEvent, OpeningStatusEvent>;
 
 struct Frame {
   FrameType type = FrameType::Request;

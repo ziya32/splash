@@ -152,6 +152,17 @@ FrameType write(Writer &out, const ReleaseRequestFrame &request) {
   return FrameType::ReleaseRequest;
 }
 
+FrameType write(Writer &out, const OpeningStatusRequestFrame &request) {
+  out.u64(request.correlationId);
+  out.u64(request.cacheSalt.lo);
+  out.u64(request.cacheSalt.hi);
+  out.u64(request.openingLo);
+  out.u64(request.openingHi);
+  out.u32(static_cast<uint32_t>(request.headTokens.size()));
+  out.words(request.headTokens);
+  return FrameType::OpeningStatusRequest;
+}
+
 FrameType write(Writer &out, const StopFrame &stop) {
   out.u64(stop.requestId);
   return FrameType::Stop;
@@ -273,6 +284,12 @@ EngineEvent decodeEvent(FrameType type, Reader &in) {
     WarmingEvent event;
     event.stepsDone = in.u32();
     event.steps = in.u32();
+    return event;
+  }
+  case FrameType::OpeningStatus: {
+    OpeningStatusEvent event;
+    event.correlationId = in.u64();
+    event.present = in.u8() != 0;
     return event;
   }
   default:

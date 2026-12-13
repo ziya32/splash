@@ -236,6 +236,8 @@ bool NativeRuntime::handleRequest(protocol::RequestFrame &request) {
     engineRequest.sampling = request.sampling;
     engineRequest.constraint = request.constraint;
     engineRequest.flags = request.flags & kRequestFlagBits;
+    engineRequest.pinPrefix = (request.flags & model::RequestPinPrefix) != 0;
+    engineRequest.cacheReadOnly = (request.flags & model::RequestCacheReadOnly) != 0;
     engineRequest.thinkingBudget = request.thinkingBudget;
     engineRequest.cacheSalt = request.cacheSalt;
     engineRequest.returnProgress =

@@ -72,10 +72,19 @@ enum RequestFlag : uint32_t {
   // every block it opens (ThinkingBudget::start). Only a request whose
   // thinking budget has a start can carry it.
   RequestThinkingReturns = 1U << 3,
+  // The request asks the engine to pin its opening, the state at its head's
+  // boundary and its chain's KV pages, past the request (the server's
+  // pin_prefix).
+  RequestPinPrefix = 1U << 4,
+  // The request may read and restore the cache but publishes nothing: no
+  // restore point, history point, stable or shared tail, copy ahead,
+  // demotion or abort store (the server's cache_read_only).
+  RequestCacheReadOnly = 1U << 5,
 };
 
 inline constexpr uint32_t kRequestFlagBits =
-    RequestIgnoreEndOfSequence | RequestStrictThinking | RequestThinkingReturns;
+    RequestIgnoreEndOfSequence | RequestStrictThinking | RequestThinkingReturns |
+    RequestPinPrefix | RequestCacheReadOnly;
 
 // A request's token selection, its fields in the native request frame's
 // order. The defaults are greedy selection with nothing changing the logits.
