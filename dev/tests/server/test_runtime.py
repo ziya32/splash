@@ -1533,6 +1533,34 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(runtime.gpu_share, 60)
         self.check_relaunched_share(runtime, factory, launches, 60)
 
+    def test_opening_status_is_answered_by_its_correlated_event(self):
+        def handler(process, message):
+            if isinstance(message, wire.OpeningStatusRequestFrame):
+                process.send(wire.OpeningStatusEvent(message.correlation_id, True))
+
+        factory = FakeFactory(handler)
+        runtime = engine_runtime.MultiplexedRuntime(
+            process_factory=factory, eager_start=True
+        )
+        self.addCleanup(runtime.close)
+        process = factory.processes[0]
+
+        head = tuple(range(64))
+        self.assertTrue(
+            runtime.opening_status(head, 0x1122, 7, 9, timeout=1.0)
+        )
+        sent = process.stdin.messages(wire.OpeningStatusRequestFrame)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(
+            (
+                sent[0].head_tokens,
+                sent[0].cache_salt,
+                sent[0].opening_lo,
+                sent[0].opening_hi,
+            ),
+            (head, 0x1122, 7, 9),
+        )
+
     @fast_liveness_probe
     def test_liveness_probe_fails_a_generation_whose_loop_stops_answering(self):
         alive = threading.Event()

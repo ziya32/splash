@@ -776,6 +776,11 @@ class FrontendHandler(BaseHTTPRequestHandler):
             200, {"prompt": self.app.apply_template(body, deadline=deadline)}
         )
 
+    def _post_opening_status(self, body, deadline):
+        self.send_json(
+            200, {"present": self.app.opening_status(body, deadline=deadline)}
+        )
+
     def _post_memory_release(self, body, deadline):
         weights = self.app.backend.release_weights().get("weights") or {}
         # A restore leaves the weights released until its last image is back.
@@ -1107,6 +1112,7 @@ ROUTES = {
         dialects.scoring.ERRORS,
         request_id_header=dialects.scoring.REQUEST_ID_HEADER,
     ),
+    ("POST", "/v1/opening/status"): Route(FrontendHandler._post_opening_status),
     ("POST", "/v1/memory/release"): Route(
         FrontendHandler._post_memory_release, fieldless=True
     ),
