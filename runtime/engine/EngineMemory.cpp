@@ -932,7 +932,12 @@ ClaimSpec Engine::claimFor(const Request &active, ClaimClass cls) const {
   return {.cls = cls,
           .requestId = active.request.id,
           .rank = rankOf(active),
-          .reach = cls == ClaimClass::InService ? growthClass(active) : ReclaimClass::Ordinary,
+          // A read-only request makes no room by taking what is in use: a
+          // point a foreground request restores from stands, and one it
+          // cannot find room for beside is suspended or refused.
+          .reach = cls == ClaimClass::InService && !active.request.cacheReadOnly
+                       ? growthClass(active)
+                       : ReclaimClass::Ordinary,
           .keepPoints = active.request.cacheReadOnly,
           .priority = active.request.priority};
 }
