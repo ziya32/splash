@@ -190,6 +190,8 @@ bool NativeRuntime::handle(protocol::ClientMessage &message) {
           return handleMask(typed);
         } else if constexpr (std::is_same_v<T, protocol::ReleaseRequestFrame>) {
           return handleRelease(typed);
+        } else if constexpr (std::is_same_v<T, protocol::OpeningStatusRequestFrame>) {
+          return handleOpeningStatus(typed);
         } else if constexpr (std::is_same_v<T, protocol::StopFrame>) {
           return handleStop(typed);
         } else if constexpr (std::is_same_v<T, protocol::GpuShareFrame>) {
@@ -243,8 +245,10 @@ bool NativeRuntime::handleRequest(protocol::RequestFrame &request) {
     engineRequest.sampling = request.sampling;
     engineRequest.constraint = request.constraint;
     engineRequest.flags = request.flags & kRequestFlagBits;
-    engineRequest.pinPrefix = (request.flags & model::RequestPinPrefix) != 0;
-    engineRequest.cacheReadOnly = (request.flags & model::RequestCacheReadOnly) != 0;
+    engineRequest.pinPrefix = (request.flags & RequestPinPrefix) != 0;
+    engineRequest.cacheReadOnly = (request.flags & RequestCacheReadOnly) != 0;
+    engineRequest.openingLo = request.openingLo;
+    engineRequest.openingHi = request.openingHi;
     engineRequest.thinkingBudget = request.thinkingBudget;
     engineRequest.cacheSalt = request.cacheSalt;
     engineRequest.returnProgress =
@@ -317,6 +321,17 @@ bool NativeRuntime::handleStatus(const protocol::StatusRequestFrame &status) {
 // whose weights section tells the caller which: `released` and not `restoring`
 // when they are given back, as a restore leaves them `released` until its last
 // image is written back.
+// Whether the engine holds a pin for the opening, answered from the pin set:
+// no model run and no prefill. The server renders the head and computes the
+// opening's identity; this only names the pin.
+bool NativeRuntime::handleOpeningStatus(
+    const protocol::OpeningStatusRequestFrame &status) {
+  const bool present =
+      core_.openingPresent(status.headTokens, status.cacheSalt, status.openingLo,
+                           status.openingHi);
+  return send(protocol::OpeningStatusEvent{status.correlationId, present});
+}
+
 bool NativeRuntime::handleRelease(const protocol::ReleaseRequestFrame &release) {
   static_cast<void>(core_.releaseWeights(config_.monotonicMilliseconds()));
   return handleStatus(protocol::StatusRequestFrame{release.correlationId});

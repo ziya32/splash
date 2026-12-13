@@ -9,7 +9,7 @@ from dataclasses import replace
 from server import protocol as wire
 
 _HEADER = struct.Struct("<4sHHQ")
-_REQUEST = struct.Struct("<QBBQQIIIffIffffQIIIQQIIIIII")
+_REQUEST = struct.Struct("<QBBQQIIIffIffffQIIIQQIIIIIIQQ")
 _IMAGE_SPAN = struct.Struct("<IIIIIIQQ")
 _MASK_RESPONSE = struct.Struct("<QQII")
 _OPENING_STATUS_REQUEST = struct.Struct("<QQQQQI")
@@ -210,6 +210,8 @@ def _decode_request(payload: bytes, patch: int) -> wire.RequestFrame:
         head_tokens,
         thinking_start_count,
         replay_tail_tokens,
+        opening_lo,
+        opening_hi,
     ) = _REQUEST.unpack_from(payload)
     offset = _REQUEST.size
     prompt = _words(payload, offset, prompt_count)
@@ -270,6 +272,8 @@ def _decode_request(payload: bytes, patch: int) -> wire.RequestFrame:
         ),
         head_tokens,
         replay_tail_tokens,
+        opening_lo=opening_lo,
+        opening_hi=opening_hi,
     )
 
 

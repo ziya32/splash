@@ -517,6 +517,9 @@ public:
   // slot, so making room can find one, and the write budget admits a cache
   // write (DiskBudget::admits). Engine thread.
   [[nodiscard]] bool takesWrite() const noexcept;
+  // The same but the write budget, which a pinned opening's first copy and
+  // its pre-release flush pass (Cache::pinOpening). Engine thread.
+  [[nodiscard]] bool takesWritePastBudget() const noexcept;
   [[nodiscard]] bool persistent() const noexcept;
   // The bytes the file's blocks take on its volume, its records' included;
   // zero when they cannot be measured.

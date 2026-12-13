@@ -90,6 +90,11 @@ struct ClaimSpec final {
   // Its own lane's KV growth (Engine::growLane): the one claim that may
   // convert its lane to Spill.
   bool kvGrowth = false;
+  // A read-only request's claim keeps the cache's certain reuse, the resume
+  // point and the chains waiting requests restore, as a release walk does: it
+  // makes room without demoting or evicting a point a request restores from
+  // (TakeRights::CertainReuse).
+  bool keepPoints = false;
   // The tier that decides what it may take from lanes: no pool unit while a
   // lane of a higher priority is in service (pools serve every lane); the
   // rank still orders held room. A claim of no lane (the host, a pool's

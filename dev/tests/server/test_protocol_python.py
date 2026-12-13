@@ -43,6 +43,8 @@ REQUEST_FIELDS = (
     "head_tokens",
     "thinking_start_count",
     "replay_tail_tokens",
+    "opening_lo",
+    "opening_hi",
 )
 assert len(REQUEST_FIELDS) == len(p._REQUEST.format) - 1
 OFFSET = dict(
@@ -698,6 +700,8 @@ class ProtocolPythonTests(unittest.TestCase):
                 request.head_tokens,
                 len(request.thinking_budget.start),
                 request.replay_tail_tokens,
+                request.opening_lo,
+                request.opening_hi,
             )
             + struct.pack(f"<{len(request.prompt_tokens)}I", *request.prompt_tokens)
             # The span's wire fields, in their order; its patch side is not one.

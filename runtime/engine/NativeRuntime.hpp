@@ -155,6 +155,7 @@ private:
   bool handleRelease(const protocol::ReleaseRequestFrame &release);
   bool handleGpuShare(const protocol::GpuShareFrame &share);
   bool handlePixels(protocol::ImagePixelsFrame &pixels);
+  bool handleOpeningStatus(const protocol::OpeningStatusRequestFrame &status);
   // A mask response's or image's pixels' frame that names a request but
   // breaks its rules fails that request, if it still runs.
   bool handleResponseIssue(protocol::ProtocolIssue issue, LaneOutcome outcome);

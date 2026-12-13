@@ -81,6 +81,12 @@ public:
   std::unique_ptr<StateOffload> persist(std::function<void()> done) const override {
     return offload(std::move(done));
   }
+  // A pinned opening's copies pass a spent write budget (Cache::pinOpening).
+  bool canPersistPastBudget() const noexcept override { return !disk_ && shelf_->writable; }
+  std::unique_ptr<StateOffload>
+  persistPastBudget(std::function<void()> done) const override {
+    return persist(std::move(done));
+  }
   void label(std::vector<std::byte> label) const override { label_ = std::move(label); }
   [[nodiscard]] const std::vector<std::byte> &labelled() const noexcept { return label_; }
 
@@ -2740,11 +2746,154 @@ void testAPrefixWithoutOwnCopiesHoldsBackNoSpill() {
   cache.endRequest(3);
 }
 
+
+// Pins the opening at this block, as a pin_prefix request does at its head's boundary, and lands its
+// copies.
+void pinOpening(Process &process, uint64_t block, const std::vector<uint32_t> &head,
+                uint64_t openingLo = 1, uint64_t openingHi = 2) {
+  require(process.cache.pinOpening(block, head, {}, openingLo, openingHi),
+          "the opening's pin was refused");
+  for (int step = 0; step < 16 && !process.cache.persistOpeningPins(); ++step) {
+    process.tier.complete();
+    static_cast<void>(process.cache.pollTransfers());
+  }
+}
+
+// A pinned opening's state and chain are never a victim, its head's copy lands at once, and a restart
+// over a surviving namespace takes the registration back and answers present.
+void testAPinnedOpeningComesBackAfterARestart() {
+  Process process(true, 8);
+  process.storage.budgetPages = 8;
+  std::vector<uint32_t> prompt = promptOf(1000, 4);
+  // One token past the head, so a lookup matches the whole of it.
+  prompt.push_back(9999);
+  const std::vector<uint64_t> blocks = process.cachePrompt(1, prompt, {}, {3});
+  const std::vector<uint32_t> head(prompt.begin(), prompt.begin() + 128);
+  pinOpening(process, blocks[3], head, 7, 9);
+  require(process.cache.openingPins() == 1 && process.cache.openingPresent(head, {}, 7, 9),
+          "the pin was not held at once");
+  // Nothing takes the state, its KV or its copies: no reclaim gives a unit.
+  // The pin's own four copies were written ahead (demote counts every write).
+  const uint64_t writes = process.tier.demotions;
+  require(writes == 4, "the pin's chain copies did not start with the pin");
+  static_cast<void>(test::releaseStep(process.cache));
+  static_cast<void>(test::evictStep(process.cache));
+  const CacheSnapshot held = process.cache.snapshot();
+  require(held.stateCache.entries == 1 && held.stateCache.bytes == 100 &&
+              held.pool.pagesPrefix == 4 && process.cache.stateResident(blocks[3]) &&
+              process.tier.demotions == writes,
+          "a claim took a pinned opening's state, KV or copy");
+  // An idle release gives the RAM back once the disk copy holds the point,
+  // the SSD copy keeping the pin.
+  const uint64_t before = process.tier.demotions;
+  process.cache.releaseOpeningPinsForIdle();
+  require(test::stateStep(process.cache).gave() && !process.cache.stateResident(blocks[3]) &&
+              process.tier.demotions == before &&
+              process.cache.openingPresent(head, {}, 7, 9),
+          "an idle release did not give the pin's RAM back");
+  // The state's label carries the pin's registration.
+  const auto labelled = process.stateLabels();
+  require(labelled.size() == 1, "the pinned state left no labelled copy");
+  const auto state = decodeLabel<StateLabel>(labelled.front());
+  require(state && state->identityLo == 7 && state->identityHi == 9 &&
+              state->headTokens == 128 &&
+              state->saltLo == 0 && state->saltHi == 0,
+          "the state's label did not carry the opening's registration");
+  // A restart over the surviving namespace holds the pin again, on the SSD alone.
+  Process next(true, 8);
+  next.storage.budgetPages = 8;
+  const CacheAdoption adoption =
+      next.adopt(process.kvLabels(), process.stateLabels(), process.windowLabels());
+  require(adoption.states == 1 && adoption.blocks == 4 && next.cache.openingPins() == 1,
+          "the restart did not take the pin back");
+  require(next.cache.openingPresent(head, {}, 7, 9), "the restart answered absent for its pin");
+  std::vector<uint32_t> other = head;
+  other[0] += 1;
+  require(!next.cache.openingPresent(other, {}, 7, 9),
+          "a different opening matched the pin");
+  // The opening restores from the pin as far as its boundary.
+  require(next.cache.lookup(prompt, {}).resumeBoundary() == 128,
+          "the next conversation did not resume at the pinned head");
+}
+
+// Four pins per model: a fifth releases the oldest pin, which becomes an ordinary entry, while the
+// live openings still restore. A deeper head of the same opening supersedes the shallower pin at once.
+void testFourPinsBoundAndADeeperHeadSupersedes() {
+  Process process(true, 32);
+  process.storage.budgetPages = 32;
+  std::vector<std::vector<uint32_t>> heads;
+  for (uint32_t opening = 0; opening < 5; ++opening) {
+    const std::vector<uint32_t> prompt = promptOf(2000 + opening * 1000, 4);
+    const std::vector<uint64_t> blocks = process.cachePrompt(10 + opening, prompt, {}, {3});
+    heads.push_back({prompt.begin(), prompt.begin() + 128});
+    pinOpening(process, blocks[3], heads.back(), opening + 1, opening + 2);
+    require(process.cache.openingPins() == std::min<uint32_t>(opening + 1, 4),
+            "the pin count left the bound");
+  }
+  require(!process.cache.openingPresent(heads[0], {}, 1, 2) &&
+              process.cache.openingPresent(heads[4], {}, 5, 6),
+          "a fifth opening did not release the oldest pin");
+
+  // A deeper head of one opening supersedes its shallower pin at once.
+  Process deep(true, 16);
+  deep.storage.budgetPages = 16;
+  const std::vector<uint32_t> prompt = promptOf(7000, 8);
+  const std::vector<uint64_t> blocks = deep.cachePrompt(1, prompt, {}, {1, 7});
+  const std::vector<uint32_t> shallow(prompt.begin(), prompt.begin() + 64);
+  const std::vector<uint32_t> deeper(prompt.begin(), prompt.begin() + 256);
+  pinOpening(deep, blocks[1], shallow, 11, 12);
+  pinOpening(deep, blocks[7], deeper, 11, 12);
+  require(deep.cache.openingPins() == 1 && !deep.cache.openingPresent(shallow, {}, 11, 12) &&
+              deep.cache.openingPresent(deeper, {}, 11, 12),
+          "a deeper head did not supersede the shallower pin");
+}
+
+// A pin whose copy the quota cannot hold is not held.
+void testAPinThatCannotFitIsNotHeld() {
+  Process process(true, 8);
+  process.storage.budgetPages = 8;
+  process.shelf->capacity = 0;
+  const std::vector<uint32_t> prompt = promptOf(3000, 4);
+  const std::vector<uint64_t> blocks = process.cachePrompt(1, prompt, {}, {3});
+  const std::vector<uint32_t> head(prompt.begin(), prompt.begin() + 128);
+  require(!process.cache.pinOpening(blocks[3], head, {}, 3, 4),
+          "the cache held a pin its quota could not take");
+  require(process.cache.openingPins() == 0 && !process.cache.openingPresent(head, {}, 3, 4),
+          "a refused pin stayed in the pin set");
+  process.cache.checkInvariants();
+}
+
+// A pin's first copy passes a spent write budget, where an ordinary point's copy waits for it.
+void testAPinsCopyPassesASpentWriteBudget() {
+  test::WriteBudget writes;
+  Process process(true, 8, writes.budget);
+  process.storage.budgetPages = 8;
+  process.shelf->writeBudget = writes.budget;
+  writes.spend();
+  const std::vector<uint32_t> prompt = promptOf(4000, 4);
+  const std::vector<uint64_t> blocks = process.cachePrompt(1, prompt, {}, {3});
+  require(process.cache.persist(blocks[3]) == PersistStatus::Busy,
+          "an ordinary point was written while the write budget was spent");
+  const std::vector<uint32_t> head(prompt.begin(), prompt.begin() + 128);
+  pinOpening(process, blocks[3], head, 5, 6);
+  require(process.cache.openingPresent(head, {}, 5, 6) && !writes.budget->admits(),
+          "the pin's copy did not pass the spent write budget");
+  process.tier.complete();
+  static_cast<void>(process.cache.pollTransfers());
+  require(process.shelf->disk.size() == 1,
+          "the pin's state copy did not land while the write budget was spent");
+  process.cache.checkInvariants();
+}
+
 } // namespace
 
 int main() {
   try {
     testCopiesAreLabelled();
+    testAPinnedOpeningComesBackAfterARestart();
+    testFourPinsBoundAndADeeperHeadSupersedes();
+    testAPinThatCannotFitIsNotHeld();
+    testAPinsCopyPassesASpentWriteBudget();
     testWindowedCopiesAreTwoParts();
     testAFullQuotaGivesUpBothPartsOfACopy();
     testASpentBudgetWritesNoPartOfACopy();

@@ -287,6 +287,18 @@ QwenCompositeState::persist(std::function<void()> completion) const {
   // As for offload(); it stages nothing.
   if (!canPersist())
     return {};
+  return startPersist(std::move(completion));
+}
+
+std::unique_ptr<StateOffload>
+QwenCompositeState::persistPastBudget(std::function<void()> completion) const {
+  if (!canPersistPastBudget())
+    return {};
+  return startPersist(std::move(completion));
+}
+
+std::unique_ptr<StateOffload>
+QwenCompositeState::startPersist(std::function<void()> completion) const {
   auto disk = file_->acquire(layout_.cachedBytes());
   if (!disk)
     return {};

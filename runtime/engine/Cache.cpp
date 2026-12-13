@@ -30,6 +30,13 @@ std::span<const ImageSpan> spansFrom(std::span<const ImageSpan> images, uint64_t
   return {std::partition_point(images.begin(), images.end(), ended), images.end()};
 }
 
+// An opening's identity folds each token, then the salt and the server's
+// opening identity into 128 bits, as blockIdentity folds a block's.
+uint64_t mixOpening(uint64_t hash, uint64_t value) noexcept {
+  hash ^= value + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
+  return hash;
+}
+
 // The whole extents `pages` more free pages of a form complete beside
 // `free` ones, which compaction gathers, past the empty one a runway keeps.
 uint32_t completedExtents(uint32_t free, uint32_t pages, uint32_t extentPages, bool keepRunway) noexcept {
@@ -201,6 +208,7 @@ CacheAdoption Cache::adopt(std::vector<PersistedKv> blocks, std::vector<Persiste
   }
   // A block holds one state; a second record for it is a stale one.
   std::unordered_set<uint64_t> stated;
+  std::vector<std::pair<uint64_t, StatePin>> adoptedPins;
   for (const auto &[label, index] : kept) {
     std::shared_ptr<const CompositeState> state;
     if (adopted.contains(label.block) && stated.insert(label.block).second) {
@@ -213,8 +221,40 @@ CacheAdoption Cache::adopt(std::vector<PersistedKv> blocks, std::vector<Persiste
       ++result.dropped;
       continue;
     }
-    states_.adoptDisk(label.block, std::move(state), label.lastUsed, label.checkpoint != 0);
+    const StatePin pin{label.openingLo, label.openingHi, label.identityLo,
+                       label.identityHi, label.headTokens,
+                       {label.saltLo, label.saltHi}};
+    states_.adoptDisk(label.block, std::move(state), label.lastUsed,
+                      label.checkpoint != 0, pin);
+    if (pin)
+      adoptedPins.emplace_back(label.block, pin);
     lastUsed = std::max(lastUsed, label.lastUsed);
+  }
+  // A pin's registration is its state's label: a restart over a surviving
+  // namespace holds each pin again, on the SSD alone, and answers present.
+  std::sort(adoptedPins.begin(), adoptedPins.end(),
+            [&](const auto &left, const auto &right) {
+              return states_.lastUsed(left.first) < states_.lastUsed(right.first);
+            });
+  while (adoptedPins.size() > kMaximumOpeningPins)
+    adoptedPins.erase(adoptedPins.begin());
+  for (const auto &[block, pin] : adoptedPins) {
+    if (!kv_.contains(block) || !states_.contains(block))
+      continue;
+    OpeningPin held;
+    held.block = block;
+    held.headTokens = pin.headTokens;
+    held.salt = pin.salt;
+    held.lo = pin.lo;
+    held.hi = pin.hi;
+    held.openingLo = pin.identityLo;
+    held.openingHi = pin.identityHi;
+    held.chain = kv_.chain(block).blocks;
+    for (const uint64_t at : held.chain)
+      kv_.pin(at);
+    held.ramHeld = false;
+    held.durable = true;
+    pins_.push_back(std::move(held));
   }
   // A window part only a point not taken back needed goes.
   for (std::optional<CacheEvictionCandidate> part; (part = unneededWindow());) {
@@ -234,7 +274,7 @@ CacheAdoption Cache::adopt(std::vector<PersistedKv> blocks, std::vector<Persiste
   return result;
 }
 
-void Cache::beginRequest(uint64_t requestId, KvMode mode) {
+void Cache::beginRequest(uint64_t requestId, KvMode mode, bool readOnly) {
   if (!requestId)
     throw std::invalid_argument("invalid request id");
   if (mode == KvMode::Spill && !spill_)
@@ -244,6 +284,7 @@ void Cache::beginRequest(uint64_t requestId, KvMode mode) {
     throw std::invalid_argument("duplicate request id");
   entry->second.windows.resize(kv_.blockPages() - 1);
   entry->second.mode = mode;
+  entry->second.readOnly = readOnly;
   if (mode == KvMode::Spill)
     entry->second.spillOrder = ++spillSequence_;
 }
@@ -562,6 +603,16 @@ uint64_t Cache::blockAt(uint64_t requestId, uint32_t boundary) const {
     throw std::out_of_range("state boundary KV block is not published");
   }
   return active.cachedBlocks[index];
+}
+
+uint64_t Cache::publishedBlockAt(uint64_t requestId, uint32_t boundary) const noexcept {
+  if (!boundary || boundary % KvCache::pageTokens)
+    return 0;
+  const auto found = requests_.find(requestId);
+  if (found == requests_.end())
+    return 0;
+  const size_t index = boundary / KvCache::pageTokens - 1;
+  return index < found->second.cachedBlocks.size() ? found->second.cachedBlocks[index] : 0;
 }
 
 bool Cache::reuseCompositeState(uint64_t kvBlock, bool checkpoint) {
@@ -3401,8 +3452,11 @@ bool Cache::writeThrough(Request &active, uint32_t &started) {
       return true;
     // A slot gives up cached copies, never the only copy of a state in use;
     // without one the volume holds no more active KV, for any request.
+    // A read-only request's spill takes room no request's point needs: its
+    // slot may give up history, which no request restores, and never a
+    // point (freeDiskSpace's ahead rule).
     std::shared_ptr<KvDiskSlot> slot =
-        acquireDiskSlot(parts_, model::DiskBudget::Draw::Commitment, false);
+        acquireDiskSlot(parts_, model::DiskBudget::Draw::Commitment, false, active.readOnly);
     if (!slot)
       return false;
     --active.committedPages;
@@ -4397,6 +4451,9 @@ bool Cache::pollTransfers() {
   // then counts no failed write.
   if (diskMeasure_ && diskBudget_->fullReported())
     keepDiskLimit();
+  // A pinned opening's copy that has not landed starts or retries here, and
+  // an idle release gives its RAM back once it has.
+  static_cast<void>(persistOpeningPins());
   return progressed;
 }
 
@@ -4595,7 +4652,216 @@ bool Cache::pollTierTransfers() {
   return progressed;
 }
 
-PersistStatus Cache::persist(uint64_t block) {
+
+Cache::OpeningFingerprint Cache::openingFingerprint(std::span<const uint32_t> head,
+                                                    CacheSalt salt, uint64_t openingLo,
+                                                    uint64_t openingHi) noexcept {
+  uint64_t lo = 0x243f6a8885a308d3ULL, hi = 0x13198a2e03707344ULL;
+  for (const uint32_t token : head) {
+    lo = mixOpening(lo, token);
+    hi = mixOpening(hi, ~uint64_t{token});
+  }
+  for (const uint64_t value : {salt.lo, salt.hi, openingLo, openingHi}) {
+    lo = mixOpening(lo, value);
+    hi = mixOpening(hi, ~value);
+  }
+  return {lo, hi};
+}
+
+std::deque<Cache::OpeningPin>::iterator Cache::findPin(const OpeningFingerprint &fingerprint) noexcept {
+  return std::find_if(pins_.begin(), pins_.end(), [&](const OpeningPin &pin) {
+    return pin.lo == fingerprint.first && pin.hi == fingerprint.second;
+  });
+}
+
+void Cache::releasePinRam(OpeningPin &pin) noexcept {
+  if (!std::exchange(pin.ramHeld, false))
+    return;
+  pin.lease.reset();
+  for (const uint64_t block : pin.chain)
+    if (kv_.contains(block))
+      kv_.releaseActive(block);
+}
+
+std::deque<Cache::OpeningPin>::iterator Cache::dropPin(std::deque<Cache::OpeningPin>::iterator pin) noexcept {
+  if (kv_.contains(pin->block))
+    states_.setPin(pin->block, {});
+  releasePinRam(*pin);
+  for (const uint64_t block : pin->chain) {
+    if (!kv_.contains(block))
+      continue;
+    if (kv_.pinned(block))
+      kv_.unpin(block);
+  }
+  return pins_.erase(pin);
+}
+
+bool Cache::holdPin(OpeningPin pin) {
+  if (!pin.block || !kv_.contains(pin.block) || !states_.contains(pin.block))
+    return false;
+  pin.chain = kv_.chain(pin.block).blocks;
+  std::optional<CompositeStateLease> lease = states_.acquireDeepest({&pin.block, 1});
+  if (!lease)
+    return false;
+  for (const uint64_t block : pin.chain) {
+    kv_.retainActive(block);
+    kv_.pin(block);
+  }
+  pin.lease = std::move(lease);
+  pin.ramHeld = true;
+  // The state's label carries the pin, so a restart over a surviving
+  // namespace answers present.
+  states_.setPin(pin.block, StatePin{pin.lo, pin.hi, pin.openingLo, pin.openingHi,
+                                     pin.headTokens, pin.salt});
+  pins_.push_back(std::move(pin));
+  return true;
+}
+
+bool Cache::pinOpening(uint64_t block, std::span<const uint32_t> head, CacheSalt salt,
+                       uint64_t openingLo, uint64_t openingHi) {
+  if (!block || head.empty())
+    return false;
+  const OpeningFingerprint fingerprint =
+      openingFingerprint(head, salt, openingLo, openingHi);
+  // The same opening again, at this block or one the cache derived again:
+  // the pin is held and becomes the newest.
+  if (const auto found = findPin(fingerprint); found != pins_.end()) {
+    if (found->block == block) {
+      // The record moves to the newest place (the deque may reallocate, so
+      // not through `found`).
+      OpeningPin kept = std::move(*found);
+      pins_.erase(found);
+      pins_.push_back(std::move(kept));
+      states_.refreshCopy(block);
+      kv_.refreshCopies(pins_.back().chain);
+      return true;
+    }
+    dropPin(found);
+  }
+  // A deeper head supersedes the shallower pin of the same opening at once.
+  for (auto pin = pins_.begin(); pin != pins_.end();) {
+    const bool sameOpening = pin->salt == salt && pin->openingLo == openingLo &&
+                             pin->openingHi == openingHi;
+    if (sameOpening && pin->headTokens < head.size() &&
+        openingFingerprint(head.first(pin->headTokens), salt, openingLo, openingHi) ==
+            OpeningFingerprint{pin->lo, pin->hi})
+      pin = dropPin(pin);
+    else
+      ++pin;
+  }
+  // Four openings per model; a fifth releases the oldest pin, which becomes
+  // an ordinary entry.
+  while (pins_.size() >= kMaximumOpeningPins)
+    dropPin(pins_.begin());
+  OpeningPin pin;
+  pin.block = block;
+  pin.headTokens = static_cast<uint32_t>(head.size());
+  pin.salt = salt;
+  pin.lo = fingerprint.first;
+  pin.hi = fingerprint.second;
+  pin.openingLo = openingLo;
+  pin.openingHi = openingHi;
+  if (!holdPin(std::move(pin))) {
+    logLine("Opening pin not held: the cache has no state at the opening's head");
+    return false;
+  }
+  if (!persistent_)
+    return true;
+  const PersistStatus status = persist(block, true);
+  switch (status) {
+  case PersistStatus::Durable:
+    pins_.back().durable = true;
+    return true;
+  case PersistStatus::Started:
+  case PersistStatus::Busy:
+    return true;
+  case PersistStatus::Unneeded:
+    logLine("Opening pin not held: the cache lost the opening's state before its copy");
+    dropPin(std::prev(pins_.end()));
+    return false;
+  case PersistStatus::Refused:
+    logLine("Opening pin not held: the SSD cache cannot hold another opening's copy");
+    dropPin(std::prev(pins_.end()));
+    return false;
+  }
+  return false;
+}
+
+bool Cache::openingPresent(std::span<const uint32_t> head, CacheSalt salt, uint64_t openingLo,
+                           uint64_t openingHi) {
+  if (head.empty())
+    return false;
+  const auto found = findPin(openingFingerprint(head, salt, openingLo, openingHi));
+  if (found == pins_.end())
+    return false;
+  // A present answer refreshes the pin's recency; it publishes nothing.
+  OpeningPin kept = std::move(*found);
+  pins_.erase(found);
+  pins_.push_back(std::move(kept));
+  if (pins_.back().ramHeld)
+    states_.refreshCopy(pins_.back().block);
+  kv_.refreshCopies(pins_.back().chain);
+  return true;
+}
+
+bool Cache::persistOpeningPins() {
+  bool settled = true;
+  for (auto pin = pins_.begin(); pin != pins_.end();) {
+    if (!kv_.contains(pin->block) || !states_.contains(pin->block)) {
+      pin = dropPin(pin);
+      continue;
+    }
+    if (pin->durable && pointLanded(pin->block)) {
+      if (pinsIdle_)
+        releasePinRam(*pin);
+      ++pin;
+      continue;
+    }
+    if (!persistent_) {
+      if (pinsIdle_)
+        pin = dropPin(pin);
+      else
+        ++pin;
+      continue;
+    }
+    const PersistStatus status = persist(pin->block, true);
+    switch (status) {
+    case PersistStatus::Durable:
+      pin->durable = true;
+      break;
+    case PersistStatus::Started:
+    case PersistStatus::Busy:
+      settled = false;
+      break;
+    case PersistStatus::Unneeded:
+      logLine("Opening pin lost: the cache no longer holds the opening's state");
+      pin = dropPin(pin);
+      continue;
+    case PersistStatus::Refused:
+      logLine("Opening pin not held: the SSD cache cannot hold the opening's copy");
+      pin = dropPin(pin);
+      continue;
+    }
+    if (pin->durable && pointLanded(pin->block) && pinsIdle_)
+      releasePinRam(*pin);
+    ++pin;
+  }
+  return settled;
+}
+
+void Cache::releaseOpeningPinsForIdle() {
+  if (pins_.empty())
+    return;
+  if (!persistent_) {
+    while (!pins_.empty())
+      dropPin(pins_.begin());
+    return;
+  }
+  pinsIdle_ = true;
+  static_cast<void>(persistOpeningPins());
+}
+
+PersistStatus Cache::persist(uint64_t block, bool pin) {
   // A point's copies land over many calls: its chain is taken once, and
   // each call goes on from the first block whose copy has not landed, so
   // that a call costs what is left to copy rather than the chain's depth
@@ -4612,8 +4878,9 @@ PersistStatus Cache::persist(uint64_t block) {
     return settled(PersistStatus::Unneeded);
   if (!kvTierWritable())
     return settled(PersistStatus::Refused);
-  // A spent write budget holds the whole point back until it refills.
-  if (!takesCacheWrites())
+  // A spent write budget holds the whole point back until it refills; a
+  // pinned opening's copies pass it (pinOpening).
+  if (!pin && !takesCacheWrites())
     return settled(PersistStatus::Busy);
   if (persisting_.block != block) {
     if (persisting_.block && kv_.contains(persisting_.block))
@@ -4659,7 +4926,8 @@ PersistStatus Cache::persist(uint64_t block) {
       // holds nothing to write, and no lookup reaches the point past it.
       if (!kv_.matchable(id))
         return settled(PersistStatus::Unneeded);
-      if (yields || !tier_->canDemote(WriteClass::Persist) || !takesCacheWrites())
+      if (yields || !tier_->canDemote(WriteClass::Persist) ||
+          (!pin && !takesCacheWrites()))
         return settled(inFlight ? PersistStatus::Started : PersistStatus::Busy);
       // A copy holds what its block holds: the parts its pages hold that
       // it lacks.
@@ -4668,8 +4936,11 @@ PersistStatus Cache::persist(uint64_t block) {
         continue;
       }
       const auto [parts, into] = copyParts(id, want);
+      // A pin's copy gives up ordinary copies for its room, and none that a
+      // point in use restores from (pinOpening): another pin is never one
+      // (KvCache::orders excludes it).
       std::shared_ptr<KvDiskSlot> slot =
-          persistent_ ? acquireDiskSlot(parts, model::DiskBudget::Draw::Cache, false, true, into)
+          persistent_ ? acquireDiskSlot(parts, model::DiskBudget::Draw::Cache, false, !pin, into)
                       : tier_->acquireSlot(parts, model::DiskBudget::Draw::Cache, into);
       if (!slot)
         return settled(PersistStatus::Refused);
@@ -4680,7 +4951,7 @@ PersistStatus Cache::persist(uint64_t block) {
     if (inFlight || !from)
       break;
   }
-  const PersistStatus state = states_.persist(block, persistent_);
+  const PersistStatus state = states_.persist(block, persistent_, pin);
   if (state != PersistStatus::Durable && state != PersistStatus::Started)
     return settled(state);
   return settled(inFlight || state == PersistStatus::Started ? PersistStatus::Started : PersistStatus::Durable);
