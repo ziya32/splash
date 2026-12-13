@@ -25,6 +25,7 @@ Messages requires it.
 | `GET /v1/models`, `/v1/models/{id}` | The served model and its aliases, with the context limit, the input it takes (`input_modalities`), what a request may carry (`limits`: `request_bytes`, `images`, `image_bytes`, `image_source_pixels`, `image_jpeg_source_pixels`, `image_aspect`, `pdf_bytes`, `pdf_pages`, as [images and PDFs](#images-and-pdfs) has them) and what reasoning efforts do ([default reasoning effort](server.md#default-reasoning-effort)) |
 | `POST /tokenize`, `/apply-template` | A text's tokens, or a conversation's rendered prompt, without inference |
 | `POST /v1/judgments`, `/v1/systemone` | Scores over fixed answers ([judgment contracts](#judgment-contracts)) |
+| `POST /v1/opening/status` | Whether the engine holds a pin for an opening ([opening status](#opening-status)): `{"present": true\|false}`, without inference |
 | `POST /v1/memory/release` | Gives the weights back now, as the idle release does, when no request is in service, and the prefix cache's memory as it writes the cache to the SSD cache (dropped where that cache takes no writes); the next request restores the weights and reads back, or prefills again, what it reuses ([explicit release](internals.md#explicit-weights-release)). It takes no body (or `{}`); `200` with `{"released": true, "weights": …}`, `409 engine_busy` while the engine serves a request or restores its weights, `503 engine_busy` when the engine does not answer within 5 s, `503 engine_recovering` or `server_shutdown` while the engine restarts or the server stops, and `500 engine_failed` once the engine has stopped for good, before the server exits |
 | `POST /v1/gpu-share` | Sets the share of the time the engine keeps the GPU at work, as `--gpu-share` does at the start, from the engine's next command on, and for every engine a restart starts after it ([GPU share](internals.md#gpu-share)). The body is `{"percent": P}`, a whole percent from 50 to 100; `200` with `{"gpu_share": …}`, the status's section; `202` with `{"gpu_share": {"percent": P}}` when the engine, in a long command, has the share but has not answered within 5 s: it takes it once that command ends, and a restart starts with it; `400` for another body, a percent below 50 too, `401` without the API key the server takes, `415` for a body not sent as JSON, `503 engine_busy` when the share could not reach the engine within 5 s, `503 engine_recovering` or `server_shutdown` while the engine restarts or the server stops, `503 runtime_unavailable` when the engine fails as it is asked, before a restart begins, `503 frontend_overloaded` while as many requests are in flight as the server takes |
 | `GET /status`, `/metrics` | JSON status and Prometheus metrics ([status](#status-readiness-and-metrics)) |
@@ -254,6 +255,31 @@ exceeds the serving context. It does not generate an answer or reserve output
 tokens. Both count endpoints and `/apply-template` take `cache_salt` as the
 generation APIs do ([request fields](#request-fields)): the tokenized history
 a prompt reuses and keeps is that salt's.
+
+## Opening status
+
+`POST /v1/opening/status` asks whether the engine holds a pin for an opening,
+the conversation material a warm-up sends: its `messages`, `tools`,
+`chat_template_kwargs`, `enable_thinking` and `reasoning_effort`, and `model`
+when one is named. The request is checked and rendered as a chat request would
+be — the same template, tokenizer and head boundary — and a body the chat API
+could not render is a `400`. It runs no model and prefills nothing. The answer
+is `{"present": true}` when a pin for that exact opening is held, in RAM or as
+the SSD copy a restart over a surviving cache namespace took back, and
+`{"present": false}` for a cold start, an opening the engine has never pinned,
+or a prompt with no head to pin. The engine's rendering of the head and its
+thinking setting form the identity, so a changed system prompt, tool block,
+template, model or thinking setting is a different opening. A present answer
+refreshes the pin's recency and publishes nothing; a warm-up skips only the
+opening the engine reports present ([pinned openings](server.md#pinned-openings)).
+`cache_salt` is accepted as it is on the generation APIs; absent, the query is
+the unsalted opening's.
+
+```sh
+curl -sS http://127.0.0.1:8000/v1/opening/status \
+  -H 'Content-Type: application/json' \
+  -d '{"model": "mlx-community/Qwen3.8-27B-4bit", "messages": [{"role": "system", "content": "…"}], "tools": […]}'
+```
 
 ## Request limits and timeouts
 

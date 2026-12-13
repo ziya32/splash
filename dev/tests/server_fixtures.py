@@ -489,6 +489,10 @@ class FakeRuntime:
         # The GPU shares set (set_gpu_share), in order, and the last.
         self.gpu_shares = []
         self.gpu_share = None
+        # What the opening status query answers, and the heads it was asked
+        # about: (head tokens, cache salt, opening identity low and high).
+        self.opening_present = False
+        self.opening_calls = []
         self.threads = []
 
     @property
@@ -534,6 +538,16 @@ class FakeRuntime:
         return native_peer.status_event(
             gpu_share={"percent": percent, "paused_ms": 0.0}
         )
+
+    def opening_status(
+        self, head_tokens, cache_salt, opening_lo, opening_hi, timeout=5.0
+    ):
+        if not self.ready:
+            raise engine_runtime.EngineUnhealthy("native process is not ready")
+        self.opening_calls.append(
+            (tuple(head_tokens), cache_salt, opening_lo, opening_hi)
+        )
+        return self.opening_present
 
     def submit(self, request, *, on_event=None, on_complete=None):
         if self.pending_count >= self.pending_limit:

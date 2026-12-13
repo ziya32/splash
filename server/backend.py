@@ -235,6 +235,10 @@ class Job:
     # Where the prompt's head (a system prompt and tools) ends; zero without
     # one (frontend._head_tokens).
     head_tokens: int = 0
+    # The opening's identity beside its head's tokens, for pin_prefix
+    # (frontend._opening_key).
+    opening_lo: int = 0
+    opening_hi: int = 0
     flags: wire.RequestFlag = wire.RequestFlag(0)
     # The output limit a chat request named, which max_new_tokens is lowered
     # from where the context leaves less room; None where it named none, and
@@ -1283,6 +1287,8 @@ class NativeBackend:
             cache_salt=job.cache_salt,
             thinking_budget=budget,
             head_tokens=job.head_tokens,
+            opening_lo=job.opening_lo,
+            opening_hi=job.opening_hi,
         )
         return engine_runtime.GenerationRequest(
             frame,
@@ -1332,6 +1338,25 @@ class NativeBackend:
             else chat_format.think_end_id,
             chat_format.think_start_ids,
         )
+
+    def opening_status(self, head_tokens, cache_salt, opening_lo, opening_hi):
+        """Whether the engine holds a pin for this opening: its head's tokens,
+        the request's cache salt and the 128-bit identity of the settings the
+        head does not carry. A tokenizer pass and the pin set alone, no model
+        run and no prefill."""
+        with self.lock:
+            if self.closing:
+                raise self._closed_error_locked()
+        try:
+            return self.runtime.opening_status(
+                head_tokens, cache_salt, opening_lo, opening_hi
+            )
+        except TimeoutError:
+            raise APIError(
+                503,
+                "the engine did not answer within 5 s; retry shortly",
+                "engine_busy",
+            ) from None
 
     def release_weights(self, timeout=5.0):
         """Asks the engine to give its weights back now; returns its status.
