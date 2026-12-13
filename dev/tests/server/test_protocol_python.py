@@ -157,6 +157,24 @@ def example_video_request():
     )
 
 
+def example_pin_prefix_request():
+    return replace(example_request(), flags=p.RequestFlag.PIN_PREFIX)
+
+
+def example_read_only_request():
+    return replace(example_request(), flags=p.RequestFlag.CACHE_READ_ONLY)
+
+
+def example_opening_status_request():
+    return p.OpeningStatusRequestFrame(
+        correlation_id=808,
+        cache_salt=0x00112233445566778899AABBCCDDEEFF,
+        opening_lo=0x0123456789ABCDEF,
+        opening_hi=0xFEDCBA9876543210,
+        head_tokens=(100, 101, 102, 103),
+    )
+
+
 def example_replay_tail_request():
     """Ten trailing prompt tokens after a whole page: the wire's non-zero
     replay tail."""
@@ -177,6 +195,8 @@ def client_messages():
         "request_progress": example_progress_request(),
         "request_video": example_video_request(),
         "request_replay_tail": example_replay_tail_request(),
+        "request_pin_prefix": example_pin_prefix_request(),
+        "request_read_only": example_read_only_request(),
         "cancel": p.CancelFrame(91),
         # Mask row 1 forces two tokens after its path, row 2 one.
         "mask_response": p.MaskResponseFrame(
@@ -184,6 +204,7 @@ def client_messages():
         ),
         "status_request": p.StatusRequestFrame(808),
         "release_request": p.ReleaseRequestFrame(808),
+        "opening_status_request": example_opening_status_request(),
         "stop": p.StopFrame(91),
         "gpu_share": p.GpuShareFrame(808, 60),
     }
@@ -289,6 +310,7 @@ def engine_events():
             b"bad_frame",
             b"stream framing cannot be trusted",
         ),
+        "opening_status": p.OpeningStatusEvent(808, True),
         "status_json": p.StatusJsonEvent(
             808, b'{\n  "schema_version": 6, "ready": true\n}'
         ),
@@ -1207,7 +1229,7 @@ class ProtocolPythonTests(unittest.TestCase):
                 (replace(request, flags=flags), p.IssueCode.INVALID_ENUM_VALUE)
                 for flags in (
                     1 << 5,
-                    1 << 6,
+                    1 << 8,
                     1 << 31,
                     0xFFFFFFFF,
                     True,

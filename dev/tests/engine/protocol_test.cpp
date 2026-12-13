@@ -273,6 +273,28 @@ const ProtocolLimits &limitsOf(std::string_view name) {
   return name == "request_video" ? kVideoLimits : kLimits;
 }
 
+RequestFrame examplePinPrefixRequest() {
+  RequestFrame request = exampleRequest();
+  request.flags = splash::RequestPinPrefix;
+  return request;
+}
+
+RequestFrame exampleReadOnlyRequest() {
+  RequestFrame request = exampleRequest();
+  request.flags = splash::RequestCacheReadOnly;
+  return request;
+}
+
+OpeningStatusRequestFrame exampleOpeningStatusRequest() {
+  OpeningStatusRequestFrame request;
+  request.correlationId = 808;
+  request.cacheSalt = {0x8899aabbccddeeffULL, 0x0011223344556677ULL};
+  request.openingLo = 0x0123456789abcdefULL;
+  request.openingHi = 0xfedcba9876543210ULL;
+  request.headTokens = {100, 101, 102, 103};
+  return request;
+}
+
 RequestFrame exampleReplayTailRequest() {
   RequestFrame request = exampleRequest();
   request.promptTokens.resize(42);
@@ -292,12 +314,15 @@ const std::vector<std::pair<std::string, ClientMessage>> &clientMessages() {
       {"request_progress", exampleProgressRequest()},
       {"request_video", exampleVideoRequest()},
       {"request_replay_tail", exampleReplayTailRequest()},
+      {"request_pin_prefix", examplePinPrefixRequest()},
+      {"request_read_only", exampleReadOnlyRequest()},
       {"cancel", CancelFrame{91}},
       // Mask row 1 forces two tokens after its path, row 2 one.
       {"mask_response",
        MaskResponseFrame{91, 7, {0xffffffffU, 0, 0xa5a5a5a5U}, {1, 40, 1, 41, 2, 50}}},
       {"status_request", StatusRequestFrame{808}},
       {"release_request", ReleaseRequestFrame{808}},
+      {"opening_status_request", exampleOpeningStatusRequest()},
       {"stop", StopFrame{91}},
       {"gpu_share", GpuShareFrame{808, 60}},
   };
@@ -359,6 +384,7 @@ const std::vector<std::pair<std::string, EngineEvent>> &engineEvents() {
       {"error_protocol",
        ErrorEvent{FailureClass::ProtocolFatal, 0, false, "bad_frame",
                   "stream framing cannot be trusted"}},
+      {"opening_status", OpeningStatusEvent{808, true}},
       {"status_json",
        StatusJsonEvent{808, "{\n  \"schema_version\": 6, \"ready\": true\n}"}},
   };
@@ -1155,7 +1181,14 @@ void testRequestFlags() {
   RequestFrame header = request;
   header.flags = RequestThinkingReturns | RequestThinkingHeader;
   CHECK(test, roundTrip(header) == header);
-  for (const uint32_t flags : {1U << 6, 1U << 31, 0xffffffffU}) {
+  // A request that pins its opening, and one that publishes nothing.
+  RequestFrame pinned = request;
+  pinned.flags = splash::RequestPinPrefix;
+  CHECK(test, roundTrip(pinned) == pinned);
+  RequestFrame readOnly = request;
+  readOnly.flags = splash::RequestCacheReadOnly;
+  CHECK(test, roundTrip(readOnly) == readOnly);
+  for (const uint32_t flags : {1U << 8, 1U << 31, 0xffffffffU}) {
     RequestFrame undefined = request;
     undefined.flags = flags;
     expectRequestIssue(test, undefined, IssueCode::InvalidEnumValue);
