@@ -2871,17 +2871,24 @@ void testAPinnedOpeningComesBackAfterARestart() {
               process.tier.demotions == writes,
           "a claim took a pinned opening's state, KV or copy");
   // An idle release gives the RAM back once the disk copy holds the point,
-  // the SSD copy keeping the pin.
+  // the SSD copy keeping the pin; the pages leave without a demotion.
   const uint64_t before = process.tier.demotions;
   process.cache.releaseOpeningPinsForIdle();
-  require(test::stateStep(process.cache).gave() && !process.cache.stateResident(blocks[3]) &&
-              process.tier.demotions == before &&
+  require(!process.cache.stateResident(blocks[3]) && process.tier.demotions == before &&
               process.cache.openingPresent(head, {}, 7, 9),
           "an idle release did not give the pin's RAM back");
   // The next request of the opening takes the state's RAM back.
   require(process.cache.pinOpening(blocks[3], head, {}, 7, 9) &&
               process.cache.snapshot().stateCache.pinned == 1,
           "the pin did not take its state again after an idle release");
+  // The first idle spell is over: the poll that follows a request does not
+  // give the pin's RAM back again.
+  for (int step = 0; step < 4 && !process.cache.persistOpeningPins(); ++step) {
+    process.tier.complete();
+    static_cast<void>(process.cache.pollTransfers());
+  }
+  require(process.cache.snapshot().stateCache.pinned == 1,
+          "a later poll released the pin's RAM again");
   // The state's label carries the pin's registration.
   const auto labelled = process.stateLabels();
   require(labelled.size() == 1, "the pinned state left no labelled copy");
@@ -2976,12 +2983,96 @@ void testAPinsCopyPassesASpentWriteBudget() {
   process.cache.checkInvariants();
 }
 
+
+// A windowed pin copies every part each chain block holds, window units of
+// other points' tails included, so an idle release can drop its pages and a
+// reclaim never erases the pin through a base-only leaf; a restart takes the
+// whole chain back.
+void testAWindowedPinKeepsItsDeepChainThroughAnIdleRelease() {
+  const CacheWindowPolicy window{2, 1};
+  Process process(32, 32, window);
+  std::vector<uint32_t> prompt = promptOf(6000, 8);
+  prompt.push_back(9999);
+  const std::vector<uint64_t> blocks = process.cachePrompt(1, prompt, {}, {5, 7});
+  const std::vector<uint32_t> head(prompt.begin(), prompt.begin() + 256);
+  pinOpening(process, blocks[7], head, 21, 22);
+  require(process.cache.openingPins() == 1 && process.cache.openingPresent(head, {}, 21, 22),
+          "the windowed pin was not held");
+  // The state at 5's tail holds blocks 4 and 5's units; the pin's copy has
+  // them too, where its own tail need not ask for them.
+  require(process.windowLabels().size() >= 4,
+          "the pin's copies omitted window units its chain holds");
+  process.cache.releaseOpeningPinsForIdle();
+  for (int step = 0; step < 16; ++step) {
+    process.tier.complete();
+    static_cast<void>(process.cache.pollTransfers());
+  }
+  require(process.cache.openingPresent(head, {}, 21, 22),
+          "the idle release lost the windowed pin");
+  // No reclaim takes a pinned block: the pin's chain and state stand while
+  // the cache is asked for memory.
+  while (test::evictStep(process.cache).gave()) {
+    process.tier.complete();
+    static_cast<void>(process.cache.pollTransfers());
+  }
+  require(process.cache.openingPins() == 1 && process.cache.openingPresent(head, {}, 21, 22),
+          "a reclaim took a windowed pin's chain or state");
+  process.cache.checkInvariants();
+  // The restart takes the chain and the pin back, whole.
+  Process next(32, 32, window);
+  const CacheAdoption adoption =
+      next.adopt(process.kvLabels(), process.stateLabels(), process.windowLabels());
+  require(adoption.blocks == 8 && adoption.dropped == 0 && next.cache.openingPins() == 1,
+          "the restart did not take the windowed pin's chain back whole");
+  require(next.cache.lookup(prompt, {}).resumeBoundary() == 256,
+          "the windowed pin did not resume at its head");
+}
+
+// Two pins can share a head block when the opening's identity changes but
+// its head's tokens do not (a thinking change): the older's release relabels
+// the block with the survivor, so a restart still answers present for it.
+void testPinsSharingAHeadBlockKeepTheSurvivorsLabel() {
+  Process process(true, 32);
+  process.storage.budgetPages = 32;
+  std::vector<uint32_t> prompt = promptOf(8000, 4);
+  prompt.push_back(9999);
+  const std::vector<uint64_t> blocks = process.cachePrompt(1, prompt, {}, {3});
+  const std::vector<uint32_t> head(prompt.begin(), prompt.begin() + 128);
+  pinOpening(process, blocks[3], head, 31, 32);
+  pinOpening(process, blocks[3], head, 33, 34);
+  require(process.cache.openingPins() == 2, "one head block took two pins only");
+  // Three other openings reach the bound of four and release the oldest pin,
+  // the first of the pair.
+  for (uint32_t opening = 0; opening < 3; ++opening) {
+    const std::vector<uint32_t> other = promptOf(9000 + opening * 1000, 4);
+    const std::vector<uint64_t> otherBlocks =
+        process.cachePrompt(10 + opening, other, {}, {3});
+    pinOpening(process, otherBlocks[3], {other.begin(), other.begin() + 128},
+               41 + opening, 51 + opening);
+  }
+  require(process.cache.openingPins() == 4 &&
+              !process.cache.openingPresent(head, {}, 31, 32) &&
+              process.cache.openingPresent(head, {}, 33, 34),
+          "the bound did not release the older pin of the shared head alone");
+  Process next(true, 32);
+  next.storage.budgetPages = 32;
+  const CacheAdoption adoption =
+      next.adopt(process.kvLabels(), process.stateLabels(), process.windowLabels());
+  require(adoption.dropped == 0 && next.cache.openingPins() == 4,
+          "the restart did not take the pins back");
+  require(!next.cache.openingPresent(head, {}, 31, 32) &&
+              next.cache.openingPresent(head, {}, 33, 34),
+          "the survivor's label was cleared with the released pin");
+}
+
 } // namespace
 
 int main() {
   try {
     testCopiesAreLabelled();
     testAPinnedOpeningComesBackAfterARestart();
+    testAWindowedPinKeepsItsDeepChainThroughAnIdleRelease();
+    testPinsSharingAHeadBlockKeepTheSurvivorsLabel();
     testFourPinsBoundAndADeeperHeadSupersedes();
     testAPinThatCannotFitIsNotHeld();
     testAPinsCopyPassesASpentWriteBudget();

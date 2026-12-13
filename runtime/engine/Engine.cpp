@@ -1350,8 +1350,18 @@ void Engine::completeAdmission(Request &active, CacheLookup &lookup,
                              : lookup.state->state()->residentBytes() ? StateSource::Memory
                                                                        : StateSource::Disk;
   const auto [reuseEnd, reuseEndTokens] = endOfReuse(lookup, std::exchange(active.failedRestoreTokens, 0));
+  // The opening's tokens a pin served: its head's boundary when this request
+  // resumed from that pin (Cache::openingTokensServed refreshes its recency).
+  const uint32_t pinnedTokens =
+      resumeBoundary && resumeBoundary <= active.exactTokens.size()
+          ? cache_.openingTokensServed(
+                std::span<const uint32_t>(active.exactTokens).first(resumeBoundary),
+                active.request.cacheSalt, active.request.openingLo,
+                active.request.openingHi, resumeBoundary)
+          : 0;
   events_.started(active.request.id,
-                  {resumeBoundary, lookup.kvBoundary, source, lookup.lostState, reuseEnd, reuseEndTokens},
+                  {resumeBoundary, lookup.kvBoundary, source, lookup.lostState,
+                   reuseEnd, reuseEndTokens, pinnedTokens},
                   *active.lane);
   if (active.request.returnProgress) {
     active.reportedPromptTokens = resumeBoundary;

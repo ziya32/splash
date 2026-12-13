@@ -1490,7 +1490,10 @@ KvCache::Orders KvCache::orders(const Block &entry, const SlotView &view) const 
   // are its holder's to keep (retainActive) while the pin holds a RAM copy,
   // and a reclaim's own after an idle release flushed it, the copy staying.
   const bool pinned = entry.pins != 0;
-  if (paged && !entry.residentChildren && !used)
+  // A pinned opening's block is no leaf a walk may take, before or after its
+  // holder flushed the RAM: the pin's copy is whole, and an idle release
+  // drops the pages itself (Cache::releasePinRam), never as a reclaim.
+  if (paged && !entry.residentChildren && !used && !pinned)
     result.leaf = leafOrder(leafKind(entry, view));
   if (!pinned) {
     result.unwritten = unwrittenUnit(entry, view);

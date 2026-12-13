@@ -81,7 +81,7 @@ _IMAGE_PIXELS = struct.Struct("<QI")
 _READY = struct.Struct("<IIBIII")
 # Request, lane, matched prompt tokens, prefix tokens, state source, lost
 # state, reuse end, reuse end tokens.
-_START = struct.Struct("<QIIIBBBI")
+_START = struct.Struct("<QIIIBBBII")
 _PROMPT_PROGRESS = struct.Struct("<QIQ")
 _TOKENS = struct.Struct("<QII")
 _MASK_REQUEST = struct.Struct("<QQII")
@@ -111,7 +111,7 @@ assert _HEADER.size == FRAME_HEADER_BYTES
 assert _REQUEST.size == 142
 assert _IMAGE_SPAN.size == 40
 assert _READY.size == 21
-assert _START.size == 27
+assert _START.size == 31
 assert _DONE.size == 62
 assert _ERROR.size == 27
 assert _STATUS_JSON.size == 8
@@ -533,6 +533,9 @@ class StartEvent:
     lost_state: bool = False
     reuse_end: ReuseEnd = ReuseEnd.NOTHING_MATCHED
     reuse_end_tokens: int = 0
+    # The opening tokens a pin served this start: its head's boundary when
+    # the request resumed from a pin, zero otherwise (engine::StartFound).
+    pinned_tokens: int = 0
 
 
 @dataclass(slots=True, frozen=True)
@@ -1577,7 +1580,7 @@ def _decode_event(frame: Frame) -> EngineEvent:
             kind, bound, required, budget, plan_context, payload[_START_FAILED.size :]
         )
     if frame_type is FrameType.START:
-        request_id, lane, matched, prefix, source, lost, end, end_tokens = (
+        request_id, lane, matched, prefix, source, lost, end, end_tokens, pinned = (
             _START.unpack(payload)
         )
         if not request_id:
@@ -1599,6 +1602,7 @@ def _decode_event(frame: Frame) -> EngineEvent:
             bool(lost),
             ReuseEnd(end),
             end_tokens,
+            pinned,
         )
     if frame_type is FrameType.PROMPT_PROGRESS:
         request_id, processed, elapsed = _PROMPT_PROGRESS.unpack(payload)

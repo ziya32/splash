@@ -285,6 +285,9 @@ void Cache::beginRequest(uint64_t requestId, KvMode mode, bool readOnly) {
   entry->second.windows.resize(kv_.blockPages() - 1);
   entry->second.mode = mode;
   entry->second.readOnly = readOnly;
+  // A request starts serving again: a pin that takes its RAM back keeps it
+  // until the next idle release.
+  pinsIdle_ = false;
   if (mode == KvMode::Spill)
     entry->second.spillOrder = ++spillSequence_;
 }
@@ -3451,8 +3454,9 @@ bool Cache::writeThrough(Request &active, uint32_t &started) {
     // A read-only request's spill takes room no request's point needs: its
     // slot may give up history, which no request restores, and never a
     // point (freeDiskSpace's ahead rule).
-    std::shared_ptr<KvDiskSlot> slot =
-        acquireDiskSlot(parts_, model::DiskBudget::Draw::Commitment, false, active.readOnly);
+    std::shared_ptr<KvDiskSlot> slot = acquireDiskSlot(
+        parts_, model::DiskBudget::Draw::Commitment, false, active.readOnly, {}, {},
+        active.readOnly);
     if (!slot)
       return false;
     --active.committedPages;
@@ -4239,7 +4243,8 @@ void Cache::labelKv(uint64_t block, const std::shared_ptr<KvDiskSlot> &slot, kv:
 }
 
 std::shared_ptr<KvDiskSlot> Cache::acquireDiskSlot(kv::Components parts, model::DiskBudget::Draw draw, bool inUse,
-                                                   bool ahead, const std::shared_ptr<KvDiskSlot> &into, Worth worth) {
+                                                   bool ahead, const std::shared_ptr<KvDiskSlot> &into, Worth worth,
+                                                   bool noPoints) {
   quotaRefused_ = false;
   // Making room is no use while the limit cannot hold the slot.
   if (diskBudget_ &&
@@ -4257,7 +4262,7 @@ std::shared_ptr<KvDiskSlot> Cache::acquireDiskSlot(kv::Components parts, model::
       return slot;
     }
     if (!freeDiskSpace(inUse, committed, ahead, committed ? Worth{} : worth) &&
-        !(committed && evictStateOnDiskLeaf()))
+        !(committed && !noPoints && evictStateOnDiskLeaf()))
       return {};
   }
 }
@@ -4676,18 +4681,58 @@ std::deque<Cache::OpeningPin>::iterator Cache::findPin(const OpeningFingerprint 
   });
 }
 
-void Cache::releasePinRam(OpeningPin &pin) noexcept {
+void Cache::releasePinRam(OpeningPin &pin) {
   if (!std::exchange(pin.ramHeld, false))
     return;
   pin.lease.reset();
   for (const uint64_t block : pin.chain)
     if (kv_.contains(block))
       kv_.releaseActive(block);
+  // The copy this pin wrote holds every page whole (pointParts), so the RAM
+  // can go without a demotion: the state's first, then the pages, deepest
+  // first. A page another request still holds stays for it.
+  // A second pin may share these blocks (a thinking change keeps the head's
+  // tokens): its lease keeps the state, and its pages stay for it.
+  const auto anotherPin = [&](uint64_t block) {
+    return std::ranges::any_of(pins_, [&](const OpeningPin &other) {
+      return &other != &pin &&
+             std::ranges::find(other.chain, block) != other.chain.end();
+    });
+  };
+  // Only a whole copy holds the point without its RAM: one a pin could not
+  // write leaves its pages to the ordinary reclaim, and a cache with no tier
+  // has no copy to free a page through.
+  if (!persistent_ || !pointLanded(pin.block))
+    return;
+  if (!anotherPin(pin.block) && states_.stateResident(pin.block))
+    static_cast<void>(states_.reclaim(pin.block));
+  for (auto block = pin.chain.rbegin(); block != pin.chain.rend(); ++block) {
+    if (!kv_.contains(*block) || kv_.page(*block) == KvCache::noPage || !kv_.residentLeaf(*block))
+      continue;
+    // Another point's tail in RAM reads its window unit, and another pin
+    // holds the page: each waits for its own release.
+    if (kv_.windowPins(*block) || anotherPin(*block) ||
+        (*block == pin.block && states_.stateResident(*block)))
+      continue;
+    kv_.dropPage(*block);
+  }
 }
 
-std::deque<Cache::OpeningPin>::iterator Cache::dropPin(std::deque<Cache::OpeningPin>::iterator pin) noexcept {
-  if (kv_.contains(pin->block))
-    states_.setPin(pin->block, {});
+std::deque<Cache::OpeningPin>::iterator Cache::dropPin(std::deque<Cache::OpeningPin>::iterator pin) {
+  if (kv_.contains(pin->block)) {
+    // Two pins can share a head block (a thinking change keeps the head's
+    // tokens). The state's label is the survivor's then, and the head's
+    // registration goes only with the last pin.
+    OpeningPin *survivor = nullptr;
+    for (OpeningPin &other : pins_)
+      if (&other != &*pin && other.block == pin->block)
+        survivor = &other;
+    states_.setPin(pin->block,
+                   survivor ? StatePin{survivor->lo, survivor->hi, survivor->openingLo,
+                                       survivor->openingHi, survivor->headTokens,
+                                       survivor->salt}
+                            : StatePin{});
+  }
   releasePinRam(*pin);
   for (const uint64_t block : pin->chain) {
     if (!kv_.contains(block))
@@ -4738,6 +4783,7 @@ bool Cache::pinOpening(uint64_t block, std::span<const uint32_t> head, CacheSalt
               kv_.retainActive(at);
           found->lease = std::move(lease);
           found->ramHeld = true;
+          pinsIdle_ = false;
         }
       }
       // The record moves to the newest place (the deque may reallocate, so
@@ -4802,6 +4848,10 @@ bool Cache::pinOpening(uint64_t block, std::span<const uint32_t> head, CacheSalt
 
 bool Cache::openingPresent(std::span<const uint32_t> head, CacheSalt salt, uint64_t openingLo,
                            uint64_t openingHi) {
+  // The head boundary is the engine's, rounded once here as
+  // Engine::headBoundary rounds a request's head: the server sends its exact
+  // head tokens and no page size of its own.
+  head = head.first(head.size() / KvCache::pageTokens * KvCache::pageTokens);
   if (head.empty())
     return false;
   const auto found = findPin(openingFingerprint(head, salt, openingLo, openingHi));
@@ -4815,6 +4865,32 @@ bool Cache::openingPresent(std::span<const uint32_t> head, CacheSalt salt, uint6
     states_.refreshCopy(pins_.back().block);
   kv_.refreshCopies(pins_.back().chain);
   return true;
+}
+
+uint32_t Cache::openingTokensServed(std::span<const uint32_t> head, CacheSalt salt,
+                                    uint64_t openingLo, uint64_t openingHi,
+                                    uint32_t resumeBoundary) {
+  // A pin is an opening's head, a few thousand tokens: no other start's
+  // boundary asks, so a long conversation's prompt is not hashed again.
+  if (!resumeBoundary ||
+      !std::ranges::any_of(pins_, [&](const OpeningPin &pin) {
+        return pin.headTokens == resumeBoundary;
+      }))
+    return 0;
+  head = head.first(head.size() / KvCache::pageTokens * KvCache::pageTokens);
+  if (head.size() != resumeBoundary)
+    return 0;
+  const auto found = findPin(openingFingerprint(head, salt, openingLo, openingHi));
+  if (found == pins_.end() || found->headTokens != resumeBoundary)
+    return 0;
+  // The pin served this request's opening; refresh its recency as a present
+  // answer does.
+  OpeningPin kept = std::move(*found);
+  pins_.erase(found);
+  pins_.push_back(std::move(kept));
+  states_.refreshCopy(pins_.back().block);
+  kv_.refreshCopies(pins_.back().chain);
+  return resumeBoundary;
 }
 
 bool Cache::persistOpeningPins() {
@@ -4895,13 +4971,13 @@ PersistStatus Cache::persist(uint64_t block, bool pin) {
   // pinned opening's copies pass it (pinOpening).
   if (!pin && !takesCacheWrites())
     return settled(PersistStatus::Busy);
-  if (persisting_.block != block) {
+  if (persisting_.block != block || persisting_.pin != pin) {
     if (persisting_.block && kv_.contains(persisting_.block))
       kv_.historyChanged(persisting_.block);
     kv_.historyChanged(block);
-    persisting_ = {block, kv_.chain(block).blocks, 0, 0};
+    persisting_ = {block, kv_.chain(block).blocks, 0, 0, pin};
     for (size_t index = 0; index < persisting_.blocks.size(); ++index)
-      persisting_.bytes += copyBytes(persisting_.blocks[index], pointParts(index, persisting_.blocks.size()));
+      persisting_.bytes += copyBytes(persisting_.blocks[index], pointParts(persisting_, index));
   }
   // Waiting for room would hold back the points after this one.
   if (!pointFits(persisting_))
@@ -4926,7 +5002,7 @@ PersistStatus Cache::persist(uint64_t block, bool pin) {
       const uint64_t id = blocks[index];
       // A copy, of whatever K/V, that holds the parts the point needs of
       // what the block's pages hold.
-      const kv::Components want = pointParts(index, blocks.size()), needed = kv_.heldParts(id) & parts_ & want;
+      const kv::Components want = pointParts(persisting_, index), needed = kv_.heldParts(id) & parts_ & want;
       if (kv_.slot(id) && (kv_.slot(id)->parts() & needed) == needed) {
         if (kv_.transfer(id) != KvCache::Transfer::None)
           inFlight = true;
@@ -5457,8 +5533,13 @@ uint64_t Cache::copyBytes(uint64_t block, kv::Components want) const {
   return (into ? slot->bytes() : 0) + (parts ? tier_->slotBytes(parts) : 0);
 }
 
-kv::Components Cache::pointParts(size_t index, size_t blocks) const noexcept {
-  const bool tail = window_ && index + window_->windowPages >= blocks;
+kv::Components Cache::pointParts(const PersistCursor &point, size_t index) const noexcept {
+  // A pin's copy holds the whole point a page keeps, so that the page may
+  // leave RAM once the copy lands: every part the block holds, a window unit
+  // another point's tail or a lane leaves behind included.
+  if (point.pin)
+    return kv_.heldParts(point.blocks[index]) & parts_;
+  const bool tail = window_ && index + window_->windowPages >= point.blocks.size();
   return static_cast<kv::Components>(kv::componentBit(kv::Component::Base) |
                                      (persistent_ && tail ? kv::componentBit(kv::Component::Window) : 0));
 }
@@ -5473,10 +5554,11 @@ bool Cache::pointFits(const PersistCursor &point) const {
   // The parts each block's copy lacks.
   for (size_t index = 0; index < point.blocks.size(); ++index) {
     const uint64_t id = point.blocks[index];
-    const kv::Components needed = kv_.heldParts(id) & parts_ & pointParts(index, point.blocks.size());
-    const CopyParts lacks = copyParts(id, pointParts(index, point.blocks.size()));
+    const kv::Components want = pointParts(point, index);
+    const kv::Components needed = kv_.heldParts(id) & parts_ & want;
+    const CopyParts lacks = copyParts(id, want);
     if (!kv_.slot(id) || (kv_.slot(id)->parts() & needed) != needed)
-      lacking += copyBytes(id, pointParts(index, point.blocks.size())) - (lacks.into ? kv_.slot(id)->bytes() : 0);
+      lacking += copyBytes(id, want) - (lacks.into ? kv_.slot(id)->bytes() : 0);
   }
   const uint64_t taken = diskBudget_->usedBytes() + diskBudget_->committedBytes();
   return taken <= limit && lacking <= limit - taken;
