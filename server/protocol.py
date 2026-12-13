@@ -469,8 +469,9 @@ class StatusRequestFrame:
 class OpeningStatusRequestFrame:
     """Whether a pin is held for an opening: its cache salt, the identity of
     the settings its head does not carry (model, template, thinking), and the
-    exact head tokens up to the engine's page boundary. Answered by an
-    OpeningStatus event with the same correlation id."""
+    opening's exact head tokens, which the engine rounds to its page boundary
+    as it rounds a request's. Answered by an OpeningStatus event with the same
+    correlation id."""
 
     correlation_id: int
     cache_salt: int
