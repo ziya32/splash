@@ -265,6 +265,64 @@ class ChatCompletionTests(HarnessTestCase):
             self.assertIn(b"replay_tail_tokens", payload)
         self.assertEqual(runtime.requests, [])
 
+    def test_pin_and_read_only_fields_reach_every_generation_frame(self):
+        """Both flags are request fields of every generation API, as priority
+        is: each route carries them into the engine's request frame, and a
+        non-boolean is a 400 on each."""
+        from server import protocol as wire
+
+        bodies = (
+            ("/v1/chat/completions", chat_body(pin_prefix=True)),
+            ("/v1/responses", responses_body(pin_prefix=True)),
+            ("/v1/messages", anthropic_body(pin_prefix=True)),
+            ("/v1/completions", {"prompt": "hi", "max_tokens": 1, "pin_prefix": True}),
+        )
+        runtime = FakeRuntime(*(Plan([[1]]) for _ in bodies))
+        harness = self.harness(runtime)
+        for path, body in bodies:
+            status, _, payload = harness.request("POST", path, body)
+            self.assertEqual(status, 200, (path, payload))
+        self.assertEqual(
+            [
+                request.frame.flags & wire.RequestFlag.PIN_PREFIX
+                for request in runtime.requests
+            ],
+            [wire.RequestFlag.PIN_PREFIX] * len(bodies),
+        )
+
+        bodies = (
+            ("/v1/chat/completions", chat_body(cache_read_only=True)),
+            ("/v1/responses", responses_body(cache_read_only=True)),
+            ("/v1/messages", anthropic_body(cache_read_only=True)),
+            (
+                "/v1/completions",
+                {"prompt": "hi", "max_tokens": 1, "cache_read_only": True},
+            ),
+        )
+        runtime = FakeRuntime(*(Plan([[1]]) for _ in bodies))
+        harness = self.harness(runtime)
+        for path, body in bodies:
+            status, _, payload = harness.request("POST", path, body)
+            self.assertEqual(status, 200, (path, payload))
+        self.assertEqual(
+            [
+                request.frame.flags & wire.RequestFlag.CACHE_READ_ONLY
+                for request in runtime.requests
+            ],
+            [wire.RequestFlag.CACHE_READ_ONLY] * len(bodies),
+        )
+
+        runtime = FakeRuntime(*(Plan([[1]]) for _ in bodies))
+        harness = self.harness(runtime)
+        for path, body in bodies:
+            for field in ("pin_prefix", "cache_read_only"):
+                status, _, payload = harness.request(
+                    "POST", path, {**body, field: "yes"}
+                )
+                self.assertEqual(status, 400, (path, field, payload))
+                self.assertIn(field.encode(), payload)
+        self.assertEqual(runtime.requests, [])
+
     def test_usage_counts_only_tokens_before_the_thinking_delimiter(self):
         # The fake vocabulary's </think> is token 26.
         harness = self.harness(
