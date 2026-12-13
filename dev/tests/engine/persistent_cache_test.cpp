@@ -3285,6 +3285,38 @@ void testAPinsCopyPassesASpentWriteBudget() {
 }
 
 
+
+// A pinned opening's state and chain pages leave RAM at an idle release even
+// though a turn's continuation blocks are its head's resident children: the
+// state goes at once, and the page hand-back retries as the continuation's
+// pages leave.
+void testAPinsChainPagesLeaveRamAfterItsContinuationGoes() {
+  Process process(true, 32);
+  process.storage.budgetPages = 32;
+  const std::vector<uint32_t> prompt = promptOf(5000, 4);
+  const std::vector<uint64_t> blocks = process.cachePrompt(1, prompt, {}, {3});
+  const std::vector<uint32_t> head(prompt.begin(), prompt.begin() + 128);
+  pinOpening(process, blocks[3], head, 61, 62);
+  // A turn goes on from the opening's chain: its blocks are the head's
+  // resident children.
+  std::vector<uint32_t> turn = prompt;
+  for (uint32_t index = 0; index < 4 * KvCache::pageTokens; ++index)
+    turn.push_back(20'000 + index);
+  process.cachePrompt(2, turn);
+  require(process.cache.snapshot().pool.pagesPrefix > 4,
+          "fixture: the continuation added no pages");
+  process.cache.releaseOpeningPinsForIdle();
+  require(!process.cache.stateResident(blocks[3]),
+          "an idle release kept the pin's state");
+  // The continuation's pages leave through the idle reclaim; the release
+  // retries the pin's pages as each becomes a leaf.
+  process.writeEverything();
+  const CacheSnapshot after = process.cache.snapshot();
+  require(!process.cache.stateResident(blocks[3]) && after.pool.pagesPrefix == 0 &&
+              process.cache.openingPresent(head, {}, 61, 62),
+          "the pin's chain pages stayed in RAM after its continuation left");
+}
+
 // A windowed pin copies every part each chain block holds, window units of
 // other points' tails included, so an idle release can drop its pages and a
 // reclaim never erases the pin through a base-only leaf; a restart takes the
@@ -3303,6 +3335,16 @@ void testAWindowedPinKeepsItsDeepChainThroughAnIdleRelease() {
   // them too, where its own tail need not ask for them.
   require(process.windowLabels().size() >= 4,
           "the pin's copies omitted window units its chain holds");
+  // A tier that refuses demotions, with the pin's chain base-only past its
+  // own tail: the old reclaim path tried to drop the subtree through the
+  // head. A pinned block is no leaf, so nothing is offered.
+  process.tier.writableFile = false;
+  for (int step = 0; step < 4; ++step)
+    static_cast<void>(test::evictStep(process.cache));
+  require(process.cache.openingPins() == 1 && process.cache.stateResident(blocks[7]) &&
+              process.cache.openingPresent(head, {}, 21, 22),
+          "a refused demotion took a windowed pin's chain or state");
+  process.tier.writableFile = true;
   process.cache.releaseOpeningPinsForIdle();
   for (int step = 0; step < 16; ++step) {
     process.tier.complete();
@@ -3355,6 +3397,17 @@ void testPinsSharingAHeadBlockKeepTheSurvivorsLabel() {
               !process.cache.openingPresent(head, {}, 31, 32) &&
               process.cache.openingPresent(head, {}, 33, 34),
           "the bound did not release the older pin of the shared head alone");
+  // The idle release frees the shared head's state and chain once, which is
+  // both pins', and the survivors' copies stay.
+  process.cache.releaseOpeningPinsForIdle();
+  for (int step = 0; step < 8; ++step) {
+    process.tier.complete();
+    static_cast<void>(process.cache.pollTransfers());
+  }
+  require(!process.cache.stateResident(blocks[3]) &&
+              process.cache.snapshot().pool.pagesPrefix == 0 &&
+              process.cache.openingPins() == 4,
+          "the shared head's pair did not give its RAM back");
   Process next(true, 32);
   next.storage.budgetPages = 32;
   const CacheAdoption adoption =
@@ -3366,6 +3419,86 @@ void testPinsSharingAHeadBlockKeepTheSurvivorsLabel() {
           "the survivor's label was cleared with the released pin");
 }
 
+
+// A read-only spill at a full quota takes no point, a RAM state on a spilled
+// disk leaf included: the fallback that evicts such a state is not its to
+// use, where the same spill with no read-only flag evicts it.
+void testAReadOnlySpillTakesNoPointAtAFullQuota() {
+  struct Spent final {
+    uint32_t written = 0;
+    bool resident = false;
+    uint32_t entries = 0;
+  };
+  const auto spent = [](bool readOnly) {
+    std::vector<uint32_t> prompt = promptOf(7000, 2);
+    prompt.push_back(9999);
+    std::vector<std::vector<std::byte>> kv, states;
+    {
+      // A conversation leaves its chain and state on the SSD alone.
+      auto budget = std::make_shared<model::DiskBudget>(300);
+      Process source(true, 8, budget);
+      source.storage.budgetPages = 8;
+      source.tier.budget = budget;
+      const std::vector<uint64_t> blocks = source.cachePrompt(1, prompt, {}, {1});
+      require(source.persist(blocks[1]) == PersistStatus::Durable,
+              "fixture: the point's copies did not land");
+      source.writeEverything();
+      kv = source.kvLabels();
+      states = source.stateLabels();
+      require(source.cache.snapshot().pool.pagesPrefix == 0 && kv.size() == 2 &&
+                  states.size() == 1,
+              "fixture: the conversation did not leave RAM whole");
+    }
+    // The next process finds the chain and state on the disk alone; its point
+    // is a RAM state on the disk's leaf, which a quota fallback may evict.
+    auto budget = std::make_shared<model::DiskBudget>(300);
+    Process next(true, budget, CacheSpillPolicy{1, 1, false});
+    next.storage.budgetPages = 8;
+    next.tier.budget = budget;
+    const CacheAdoption adoption = next.adopt(kv, states);
+    CacheLookup lookup = next.cache.lookup(prompt, {});
+    require(adoption.blocks == 2 && adoption.states == 1 && lookup.state,
+            "fixture: the next process did not take the point back");
+    const uint64_t point = lookup.state->kvBlock();
+    next.publish(point);
+    // The lookup's lease keeps the head active; a reclaim's fallback reads
+    // the disk leaf with nothing holding it.
+    lookup.state.reset();
+    std::shared_ptr<engine::KvDiskSlot> filler = next.tier.acquireSlot(
+        kv::componentBit(kv::Component::Base), model::DiskBudget::Draw::Cache, {});
+    require(filler && next.cache.stateResident(point) &&
+                next.cache.snapshot().kvTier.usedBytes == 300,
+            "fixture: the quota is not full beside the point's state");
+    // Four pages: past the dense history and the tail's window, so the
+    // request owes copies it must write through.
+    std::vector<uint32_t> other = promptOf(8000, 4);
+    other.push_back(8888);
+    next.cache.beginRequest(2, KvMode::Spill, readOnly);
+    require(admitTokens(next.cache, 2, other.size()).granted(),
+            "fixture: the spill's KV was refused");
+    next.cache.publishCommittedBlocks(2, other, 4 * KvCache::pageTokens, {});
+    require(next.cache.commitSpill(2, 2), "fixture: the spill was not committed");
+    Spent result;
+    result.written = next.cache.writeThrough();
+    result.resident = next.cache.stateResident(point);
+    result.entries = next.cache.snapshot().stateCache.entries;
+    next.cache.endRequest(2);
+    filler.reset();
+    return result;
+  };
+  {
+    const Spent pinned = spent(true);
+    require(pinned.written == 0 && pinned.resident && pinned.entries == 1,
+            "a read-only spill gave up the point a disk leaf held for its room");
+  }
+  {
+    // The control reaches the fallback and evicts the disk leaf's state.
+    const Spent ordinary = spent(false);
+    require(ordinary.written != 0 && !ordinary.resident && ordinary.entries == 0,
+            "an ordinary spill did not evict the disk leaf's state for its room");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -3373,6 +3506,8 @@ int main() {
     testCopiesAreLabelled();
     testAPinnedOpeningComesBackAfterARestart();
     testAWindowedPinKeepsItsDeepChainThroughAnIdleRelease();
+    testAPinsChainPagesLeaveRamAfterItsContinuationGoes();
+    testAReadOnlySpillTakesNoPointAtAFullQuota();
     testPinsSharingAHeadBlockKeepTheSurvivorsLabel();
     testFourPinsBoundAndADeeperHeadSupersedes();
     testAPinThatCannotFitIsNotHeld();
