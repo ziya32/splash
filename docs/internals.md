@@ -1239,6 +1239,20 @@ alone. Once the weights are released for idleness, the host's pass takes the
 whole cache, as the next turn waits longer for the weights than for a restore
 from the SSD.
 
+A pinned opening is outside every victim choice and every replacement order,
+in memory and on the SSD: its state is leased and its chain's pages retained,
+and its copies wait in no quota order, so no quota, other request's demotion,
+spilling request's write or idle release takes them. Its room is admitted in
+the cache's existing order, from ordinary copies alone, and never another pin.
+The registration is the state's label in the persistent namespace, so a
+restart over a surviving namespace holds the pin again and the pin-status
+query answers present from it.
+
+A read-only request's claims keep what a release walk keeps, the resume point
+and the chains queued requests restore (`ClaimSpec::keepPoints`), and a spill
+of its active KV draws only room no request's point needs; its own pages leave
+memory without a demotion, and a suspended one replays or recomputes.
+
 The count and the take read the same walk, so a count never promises more than
 the take gives. Tests assert this (`Cache::checkAnswers`), and `/status` counts
 the misses in production (`memory_governor.count_checks`).
@@ -1750,6 +1764,15 @@ The engine receives `ignore_eos` as bit 0 of the request frame's flags word,
 `return_progress` as bit 1, the thinking header as bit 4, the image spans'
 frame counts as bit 5, `pin_prefix` as bit 6 and `cache_read_only` as bit 7;
 the word rejects undefined bits.
+
+A request that pins its opening carries,
+beside its head's tokens, the 128-bit identity of the settings its head does
+not (the served model, the template and the thinking setting), which with the
+cache salt makes the pin's identity. An `OpeningStatusRequest` frame asks
+whether a pin for an identity is held: its correlation id, the salt, the
+identity and the head's tokens, answered by an `OpeningStatus` event with the
+same correlation id and a present bit. The engine reads its pin set; it runs no
+model and prefills nothing.
 
 ### From start to stop
 

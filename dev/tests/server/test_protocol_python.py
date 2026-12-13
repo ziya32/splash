@@ -45,6 +45,8 @@ REQUEST_FIELDS = (
     "thinking_start_count",
     *(f"call_opening_{at}" for at in range(5)),
     "replay_tail_tokens",
+    "opening_lo",
+    "opening_hi",
 )
 assert len(REQUEST_FIELDS) == len(p._REQUEST.format) - 1
 OFFSET = dict(
@@ -686,6 +688,27 @@ class ProtocolPythonTests(unittest.TestCase):
                 "<I", wire, p.FRAME_HEADER_BYTES + OFFSET["replay_tail_tokens"]
             )[0],
             request.replay_tail_tokens,
+        )
+        self.assertEqual(decode_client(wire), request)
+
+    def test_opening_identity_follows_upstream_s_request_fields(self):
+        request = replace(
+            example_request(),
+            opening_lo=0x0123456789ABCDEF,
+            opening_hi=0xFEDCBA9876543210,
+        )
+        wire = p.serialize_message(request)
+        self.assertEqual(
+            struct.unpack_from("<Q", wire, p.FRAME_HEADER_BYTES + OFFSET["opening_lo"])[
+                0
+            ],
+            request.opening_lo,
+        )
+        self.assertEqual(
+            struct.unpack_from("<Q", wire, p.FRAME_HEADER_BYTES + OFFSET["opening_hi"])[
+                0
+            ],
+            request.opening_hi,
         )
         self.assertEqual(decode_client(wire), request)
 

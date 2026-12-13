@@ -336,6 +336,9 @@ public:
   [[nodiscard]] bool writable() const noexcept;
   // The file is writable, the limit holds a slot and the write budget admits it. Engine thread.
   [[nodiscard]] bool takesWrite() const noexcept;
+  // The same but the write budget, which a pinned opening's first copy and
+  // its pre-release flush pass (Cache::pinOpening). Engine thread.
+  [[nodiscard]] bool takesWritePastBudget() const noexcept;
   // The staging buffer as an elastic pool: `held` now, `read` by a write in flight. It is given back only where no
   // write starts for long, not for a limit that holds no slot, which may soon grow again.
   [[nodiscard]] PoolState stagingState(uint64_t bytes, bool held, bool read) const noexcept;

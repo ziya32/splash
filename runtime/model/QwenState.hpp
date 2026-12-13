@@ -169,11 +169,16 @@ public:
   }
   [[nodiscard]] bool writable() const noexcept override { return !disk_ && file_; }
   [[nodiscard]] bool canPersist() const noexcept override { return writable() && file_->takesWrite(); }
+  [[nodiscard]] bool canPersistPastBudget() const noexcept override {
+    return writable() && file_->takesWritePastBudget();
+  }
   [[nodiscard]] bool canOffload() const noexcept override { return canPersist() && staging_->held(); }
   [[nodiscard]] std::unique_ptr<StateOffload>
   offload(std::function<void()> completion) const override;
   [[nodiscard]] std::unique_ptr<StateOffload>
   persist(std::function<void()> completion) const override;
+  [[nodiscard]] std::unique_ptr<StateOffload>
+  persistPastBudget(std::function<void()> completion) const override;
   void label(std::vector<std::byte> label) const override;
 
 private:
@@ -185,6 +190,9 @@ private:
   QwenCompositeState(CompositeStateLayout layout, QwenLogicalLengths lengths,
                      std::shared_ptr<SlotFile> file,
                      std::shared_ptr<SlotFile::Slot> disk);
+  // persist() and persistPastBudget()'s write, once each has checked what the tier takes.
+  [[nodiscard]] std::unique_ptr<StateOffload>
+  startPersist(std::function<void()> completion) const;
   // `stage` fills the staging copy, whose write then starts; null when the quota is full. Only one state write may run
   // at a time, so that the staging copy is free.
   [[nodiscard]] static std::unique_ptr<StateOffload>

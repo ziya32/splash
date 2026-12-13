@@ -1029,6 +1029,98 @@ void requireResumed(const test::EngineHarness &h, uint32_t at, const std::string
           what + " resumed from " + std::to_string(h.events.starts.back()) + ", not " + std::to_string(at));
 }
 
+// A request that pins its opening keeps the head's state and its chain past the request: later
+// traffic does not evict them, a second conversation sharing the head resumes there, and the cache
+// answers present for the opening alone.
+TEST(APinnedOpeningIsHeldPastItsRequest) {
+  constexpr uint32_t kHeadMark = 3000;
+  constexpr uint32_t kHead = kHeadMark / KvCache::pageTokens * KvCache::pageTokens;
+  test::EngineHarness h({.pages = 512,
+                         .tier = test::TierOptions{.capacity = 512, .persistent = true}});
+  Events &events = h.events;
+  engine::Engine &engine = h.engine;
+  const auto conversation = [&](uint64_t id, uint32_t session) {
+    EngineRequest result = headed(id, kHeadMark, kHeadMark + 500, kHeadMark, session);
+    result.pinPrefix = true;
+    result.openingLo = 0x11;
+    result.openingHi = 0x22;
+    return result;
+  };
+  std::vector<uint32_t> head = test::tokensFrom(1, kHead);
+  engine.submit(conversation(1, 20'000));
+  h.runUntilIdle();
+  require(h.cache.openingPins() == 1, "the pinned request left no pin");
+  require(h.cache.openingPresent(head, {}, 0x11, 0x22), "the cache answered absent for its pin");
+  std::vector<uint32_t> other = head;
+  other.back() += 1;
+  require(!h.cache.openingPresent(other, {}, 0x11, 0x22),
+          "another opening matched the pin");
+  // Foreground traffic fills the cache around it; the pin is no victim.
+  for (uint64_t id = 2; id <= 9; ++id) {
+    engine.submit(conversation(id, id * 10'000));
+    h.runUntilIdle();
+    require(h.cache.openingPresent(head, {}, 0x11, 0x22),
+            "foreground traffic evicted the pinned opening");
+  }
+  // A later conversation of the same opening resumes at the pinned head.
+  engine.submit(conversation(20, 123'456));
+  h.runUntilIdle();
+  require(events.starts.back() == kHead,
+          "the conversation did not resume at the pinned head: " +
+              std::to_string(events.starts.back()));
+  require(h.cache.openingPresent(head, {}, 0x11, 0x22),
+          "the restoring request lost the pin");
+}
+
+// A read-only request may restore the cache and publishes nothing: no state, no KV block, no copy
+// and no reply's point of its own, and what it restored stays.
+TEST(AReadOnlyRequestPublishesNothing) {
+  constexpr uint32_t kHeadMark = 3000;
+  constexpr uint32_t kHead = kHeadMark / KvCache::pageTokens * KvCache::pageTokens;
+  test::EngineHarness h({.pages = 512,
+                         .tier = test::TierOptions{.capacity = 64, .persistent = true}});
+  Events &events = h.events;
+  engine::Engine &engine = h.engine;
+  const auto conversation = [&](uint64_t id, uint32_t session, bool readOnly) {
+    EngineRequest result = headed(id, kHeadMark, kHeadMark + 500, kHeadMark, session);
+    result.cacheReadOnly = readOnly;
+    return result;
+  };
+  engine.submit(conversation(1, 20'000, false));
+  h.runUntilIdle();
+  const CacheSnapshot before = h.cache.snapshot();
+  const WriteBehindSnapshot beforeWriteBehind = h.engine.snapshot().writeBehind;
+  require(before.stateCache.entries > 0 && before.kvTier.diskBlocks > 0,
+          "the publishing request cached nothing");
+  // A read-only request of the same opening restores the head's state, and its own output is no
+  // cache entry.
+  engine.submit(conversation(2, 30'000, true));
+  h.runUntilIdle();
+  require(events.starts.back() == kHead,
+          "the read-only request did not restore the opening: " +
+              std::to_string(events.starts.back()));
+  const CacheSnapshot after = h.cache.snapshot();
+  require(after.stateCache.entries == before.stateCache.entries &&
+              after.kvTier.diskBlocks == before.kvTier.diskBlocks &&
+              after.kvTier.writtenBytes == before.kvTier.writtenBytes &&
+              h.engine.snapshot().writeBehind.waiting ==
+                  beforeWriteBehind.waiting,
+          "a read-only request published a state, block, copy or point");
+
+  // A cold read-only request publishes nothing at all: its own pages leave with it.
+  test::EngineHarness cold({.pages = 512});
+  engine::Engine &coldEngine = cold.engine;
+  coldEngine.submit(conversation(1, 40'000, true));
+  cold.runUntilIdle();
+  const CacheSnapshot empty = cold.cache.snapshot();
+  require(cold.events.completedCount == 1 && empty.stateCache.entries == 0 &&
+              empty.kvTier.diskBlocks == 0 &&
+              cold.engine.snapshot().writeBehind.waiting == 0,
+          "a cold read-only request published a state, block or point");
+  require(cold.cache.probe(conversation(1, 40'000, true).prompt, {}).cachedTokens() == 0,
+          "a cold read-only request's prompt stayed cached");
+}
+
 // A head (headTokens), a short one too, keeps an ordinary state at its last whole page, from which a second
 // conversation resumes, wherever the first one's replay point fell. A prompt without a head keeps none.
 TEST(ASecondConversationResumesAtASharedHead) {

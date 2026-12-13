@@ -111,6 +111,7 @@ private:
   bool handleRelease(const protocol::ReleaseRequestFrame &release);
   bool handleGpuShare(const protocol::GpuShareFrame &share);
   bool handlePixels(protocol::ImagePixelsFrame &pixels);
+  bool handleOpeningStatus(const protocol::OpeningStatusRequestFrame &status);
   // A frame that names a request but breaks its rules fails that request only.
   bool handleResponseIssue(protocol::ProtocolIssue issue, LaneOutcome outcome);
   bool handleIssue(protocol::ProtocolIssue issue);

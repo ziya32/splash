@@ -111,6 +111,8 @@ FrameType write(Writer &out, const RequestFrame &request) {
   out.u32(request.callOpening.tag);
   for (const uint32_t token : request.callOpening.mark) out.u32(token);
   out.u32(request.replayTailTokens);
+  out.u64(request.openingLo);
+  out.u64(request.openingHi);
   out.words(request.promptTokens);
   for (const ImageSpan &span : request.imageSpans) {
     out.u32(span.offset);

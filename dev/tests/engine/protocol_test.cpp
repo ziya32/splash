@@ -87,7 +87,9 @@ constexpr size_t headTokens = thinkingBudget + 12;
 constexpr size_t thinkingStart = headTokens + 4;
 constexpr size_t callOpening = thinkingStart + 4;
 constexpr size_t replayTail = callOpening + 20;
-static_assert(replayTail + 4 == kRequestFixedBytes);
+constexpr size_t openingLo = replayTail + 4;
+constexpr size_t openingHi = openingLo + 8;
+static_assert(openingHi + 8 == kRequestFixedBytes);
 } // namespace request_offset
 
 uint32_t loadU32(const std::vector<uint8_t> &bytes, size_t offset) {

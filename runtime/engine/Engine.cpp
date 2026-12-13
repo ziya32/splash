@@ -847,6 +847,17 @@ uint32_t Engine::headBoundary(const Request &active) noexcept {
   return active.request.headTokens / KvCache::pageTokens * KvCache::pageTokens;
 }
 
+void Engine::pinRequestOpening(Request &active, uint64_t block) {
+  if (!active.request.pinPrefix || active.request.cacheReadOnly || !block)
+    return;
+  const uint32_t head = headBoundary(active);
+  if (!head || head > active.exactTokens.size())
+    return;
+  static_cast<void>(cache_.pinOpening(
+      block, std::span<const uint32_t>(active.exactTokens).first(head),
+      active.request.cacheSalt, active.request.openingLo, active.request.openingHi));
+}
+
 bool Engine::isReplayPoint(const Request &active, Request::StateBoundary boundary) noexcept {
   return !boundary.disposable && boundary.tokens == replayPublicationBoundary(active);
 }
@@ -1014,7 +1025,7 @@ bool Engine::admit(Request &active, double now) {
     return false;
   }
   const uint64_t requestId = active.request.id;
-  cache_.beginRequest(requestId, active.kvMode);
+  cache_.beginRequest(requestId, active.kvMode, active.request.cacheReadOnly);
   active.lane = *state.admission.lane;
   active.admission = ++admissions_;
   if (droppedLease)
@@ -1209,6 +1220,11 @@ DraftContextPlan Engine::configureDraftStatePlan(Request &active,
   if (!active.stateBoundaries.empty() || active.stateBoundaryCursor != 0) {
     throw std::logic_error("request already has a composite-state plan");
   }
+  // A read-only request publishes nothing: no checkpoint, replay point,
+  // hole's state or head's state, so its plan holds no state boundary and
+  // its commands capture none (cache_read_only).
+  if (active.request.cacheReadOnly)
+    return planDraftContext(stateBoundary, active.replayTokens, {});
   const uint32_t requested = requestedReplayBoundary(active);
   const bool hasRequestedBoundary = requested > stateBoundary;
   const uint32_t publication = hasRequestedBoundary
@@ -1327,6 +1343,11 @@ bool Engine::retireCheckpoint(Request &active) {
 }
 
 void Engine::publishCommittedBlocks(Request &active, uint32_t committedTokens) {
+  // A read-only request publishes nothing: its own pages stay its own, and
+  // it leaves no restore point, history point, shared tail or reply's state
+  // behind (cache_read_only).
+  if (active.request.cacheReadOnly)
+    return;
   const uint32_t replyBlock = kv::pagesOf(active.promptTokens);
   // Sharing an Index page also makes a Resident lane need the readers of spilled KV.
   const uint64_t id = active.request.id;
@@ -1394,6 +1415,8 @@ void Engine::publishReachedStateBoundaries(
 bool Engine::publishStateBoundary(Request &active, Request::StateBoundary objective,
                                   std::shared_ptr<const CompositeState> state, bool recycled,
                                   bool fromLane, double now) {
+  if (active.request.cacheReadOnly)
+    return false;
   const bool checkpoint = objective.disposable;
   const bool replay = isReplayPoint(active, objective);
   const bool keeps = keepsCheckpoint(active, objective);
@@ -1476,8 +1499,14 @@ bool Engine::publishStateBoundary(Request &active, Request::StateBoundary object
     static_cast<void>(retireCheckpoint(active));
   active.latestCheckpoint = checkpoint ? cache_.checkpointState(block)
                                        : StateCheckpoint{};
-  if (objective.tokens == headBoundary(active))
+  // The head's state goes to write-behind as a head, which new conversations
+  // start from whether or not this one goes on from it. A request that pins
+  // its opening pins it here, as the plan first derives it.
+  if (objective.tokens == headBoundary(active)) {
     cache_.noteHead(block);
+    if (active.request.pinPrefix)
+      pinRequestOpening(active, block);
+  }
   if (!checkpoint)
     writeBehind_.published(block, objective.tokens, now, objective.tokens == headBoundary(active));
   return true;
@@ -2187,6 +2216,13 @@ void Engine::finish(Request &active, EngineFinishReason reason,
   if (reason != EngineFinishReason::Cancelled)
     ++counters_.completed;
   const bool staged = reason != EngineFinishReason::Cancelled && saveStagedReply(active);
+  // A pinned opening whose state the request found cached is pinned before
+  // the lane goes; the plan derived it at an earlier request.
+  if (active.request.pinPrefix && !active.request.cacheReadOnly) {
+    if (const uint32_t head = headBoundary(active); head)
+      if (const uint64_t block = cache_.publishedBlockAt(active.request.id, head); block)
+        pinRequestOpening(active, block);
+  }
   const StateCheckpoint reply = active.latestCheckpoint;
   const uint64_t prompt = active.replayPoint.block();
   release(active);
@@ -2212,6 +2248,9 @@ void Engine::finishFailure(Request &active, LaneEnd end) {
 }
 
 void Engine::vacateLane(Request &active, bool keepContinuation) {
+  // A read-only request publishes nothing: a suspended or reclaimed one
+  // replays or recomputes, keeping no continuation or reply point.
+  keepContinuation = keepContinuation && !active.request.cacheReadOnly;
   const uint64_t id = active.request.id;
   // A suspended lane resumes from its reply's newest state, which a reclaim then writes rather than drops.
   if (keepContinuation &&
@@ -2271,10 +2310,20 @@ void Engine::sweepTerminal(double now) {
 }
 
 bool Engine::releaseIdleWeights(double now) {
-  return weights_.value().release(idle(), now - idleSinceMilliseconds_);
+  const bool released = weights_.value().release(idle(), now - idleSinceMilliseconds_);
+  // The pins' copies were due at capture; one still writing is flushed past
+  // a spent budget, and only once the whole point lands does its RAM go.
+  if (weights_.value().snapshot().released)
+    cache_.releaseOpeningPinsForIdle();
+  return released;
 }
 
-bool Engine::releaseWeights() { return weights_.value().release(idle(), std::nullopt); }
+bool Engine::releaseWeights() {
+  const bool released = weights_.value().release(idle(), std::nullopt);
+  if (weights_.value().snapshot().released)
+    cache_.releaseOpeningPinsForIdle();
+  return released;
+}
 
 void Engine::setGpuShare(uint32_t percent, double now) {
   if (percent < kLeastGpuSharePercent || percent > 100)

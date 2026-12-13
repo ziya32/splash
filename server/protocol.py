@@ -47,7 +47,7 @@ _MAGIC = b"SPLH"
 _HEADER = struct.Struct("<4sHHQ")
 # Replay can update the integer deadlines without decoding sampling floats.
 _REQUEST_HEAD = struct.Struct("<QBBQQ")
-_REQUEST = struct.Struct(_REQUEST_HEAD.format + "IIIffIffffQIIIQQIIIIIIIIIII")
+_REQUEST = struct.Struct(_REQUEST_HEAD.format + "IIIffIffffQIIIQQIIIIIIIIIIIQQ")
 _IMAGE_SPAN = struct.Struct("<IIIIIIQQ")
 # Cancel and Stop: one request id.
 _REQUEST_END = struct.Struct("<Q")
@@ -90,7 +90,7 @@ assert (
     and sys.byteorder == "little"
 )
 assert _HEADER.size == FRAME_HEADER_BYTES
-assert _REQUEST.size == 146
+assert _REQUEST.size == 162
 assert _IMAGE_SPAN.size == 40
 assert _READY.size == 21
 assert _START.size == 27
@@ -356,6 +356,11 @@ class RequestFrame:
     # last this many prompt tokens, instead of before the generation prompt.
     # Zero takes the generation prompt's page.
     replay_tail_tokens: int = 0
+    # The 128-bit identity of the opening's settings its head does not carry
+    # (the served model, the server's template and the thinking setting), for
+    # a request that pins its opening; zero otherwise.
+    opening_lo: int = 0
+    opening_hi: int = 0
 
 
 @dataclass(slots=True, frozen=True)
@@ -865,6 +870,8 @@ def _request_frame(request: RequestFrame) -> bytearray:
         len(start),
         *request.call_opening,
         request.replay_tail_tokens,
+        request.opening_lo,
+        request.opening_hi,
     )
     for index, span in enumerate(spans):
         _IMAGE_SPAN.pack_into(

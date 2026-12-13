@@ -807,7 +807,8 @@ ProtocolResult<ClientMessage> decodeRequest(std::vector<uint8_t> &&payload,
       !std::ranges::all_of(request.callOpening.mark, [&](uint32_t &token) {
         return reader.u32(token);
       }) ||
-      !reader.u32(request.replayTailTokens)) {
+      !reader.u32(request.replayTailTokens) ||
+      !reader.u64(request.openingLo) || !reader.u64(request.openingHi)) {
     return failure<ClientMessage>(
         makeIssue(FailureClass::ProtocolFatal, IssueCode::InvalidPayloadLength,
                   0, "request fixed payload is truncated"));

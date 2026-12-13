@@ -1351,12 +1351,19 @@ KvCache::Orders KvCache::orders(const Block &entry) const noexcept {
   const bool paged = entry.page != noPage;
   const bool holdsKv = paged && entry.form != kv::PageForm::Index;
   Orders result;
-  if (paged && !entry.residentChildren && !used)
-    result.leaf = leafOrder(leafKind(entry));
-  result.unwritten = unwrittenUnit(entry);
-  result.unneededWindow = windowCopied(entry) && !entry.copyPins && !used;
-  if (!entry.slot || (used && !entry.foreignCopy))
-    return result;
+  // A pinned opening's copy, and its window unit, wait in no replacement
+  // order: neither a full quota nor an idle release gives them up. Its pages
+  // are its holder's to keep (retainActive) while the pin holds a RAM copy,
+   // and a reclaim's own after an idle release flushed it, the copy staying.
+   const bool pinned = entry.pins != 0;
+   if (paged && !entry.residentChildren && !used)
+     result.leaf = leafOrder(leafKind(entry));
+   if (!pinned) {
+    result.unwritten = unwrittenUnit(entry);
+    result.unneededWindow = windowCopied(entry) && !entry.copyPins && !used;
+  }
+  if (!entry.slot || (used && !entry.foreignCopy) || pinned)
+     return result;
   // A copy is not redundant where it holds the only window K/V that a point on the SSD needs.
   result.duplicate = holdsKv && !(entry.copyPins && entry.window.empty() && windowCopied(entry));
   result.diskLeaf = !holdsKv && !entry.children;

@@ -219,8 +219,17 @@ public:
   // The control pass, between commands. Also trims the state pool once the engine has been idle.
   void collectLandings(double nowMilliseconds);
   // Both release only while the engine is idle, the first only after the idle delay.
+  // A released engine flushes the pinned openings and gives their RAM back, their SSD copies staying.
   [[nodiscard]] bool releaseIdleWeights(double nowMilliseconds);
   [[nodiscard]] bool releaseWeights();
+  // Whether a pin for this opening is held, in RAM or as the disk copy a
+  // restart over a surviving namespace took back (Cache::openingPresent). The
+  // server's OpeningStatus answers from it; it runs no model and prefills
+  // nothing.
+  [[nodiscard]] bool openingPresent(std::span<const uint32_t> head, CacheSalt salt,
+                                    uint64_t openingLo, uint64_t openingHi) {
+    return cache_.openingPresent(head, salt, openingLo, openingHi);
+  }
   // Called at Ready, so that warmup does not count as idle time.
   void startIdleClock(double nowMilliseconds) noexcept { idleSinceMilliseconds_ = nowMilliseconds; }
   // The percentage of time the GPU may work; pauses between commands keep to it.
@@ -496,6 +505,10 @@ private:
   [[nodiscard]] static uint32_t
   replayPublicationBoundary(const Request &request) noexcept;
   [[nodiscard]] static uint32_t headBoundary(const Request &request) noexcept;
+  // Pins the opening the request names (pin_prefix) at the block its head
+  // ends at: Cache::pinOpening. Read-only requests and requests without a
+  // head pin nothing. Logged by the cache when it cannot hold the pin.
+  void pinRequestOpening(Request &active, uint64_t block);
   // The state at the prompt's replay boundary, from which the next turn resumes.
   [[nodiscard]] static bool isReplayPoint(const Request &request, Request::StateBoundary boundary) noexcept;
   // Keeps the checkpoint before this boundary cached: a later request may share the prompt only up to there.

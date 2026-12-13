@@ -6503,7 +6503,7 @@ TEST(ResumePointAndWantedChainsAreCertainReuse) {
   const auto states = [&](const ClaimSpec &spec) {
     return test::offered(r.cache, test::query(spec, {.stateBuffers = 1})).size();
   };
-  for (const ClaimSpec spec : {ClaimSpec{.cls = ClaimClass::InService}, ClaimSpec{.cls = ClaimClass::Start},
+  for (const ClaimSpec &spec : {ClaimSpec{.cls = ClaimClass::InService}, ClaimSpec{.cls = ClaimClass::Start},
                                ClaimSpec{.cls = ClaimClass::Host, .takesReuse = true}})
     require(states(spec) == 3, "a claim of class " + std::to_string(static_cast<int>(spec.cls)) +
                                    " was not offered the resume point and the wanted chain's state");

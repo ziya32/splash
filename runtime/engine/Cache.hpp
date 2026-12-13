@@ -305,7 +305,10 @@ public:
   [[nodiscard]] CacheAdoption adopt(std::vector<PersistedKv> blocks,
                                     std::vector<PersistedState> states);
   // One step; call until it settles. The state goes last, so a refused point leaves no state copy without its KV.
-  [[nodiscard]] PersistStatus persist(uint64_t block);
+  // With `pin`, the point is a pinned opening's (pinOpening): it passes a spent
+  // write budget, and it makes room by giving up ordinary copies alone, never
+  // another pin.
+  [[nodiscard]] PersistStatus persist(uint64_t block, bool pin = false);
   // The point persist() is copying must stay due, so that persist() can settle it.
   [[nodiscard]] bool keepDuePoint(uint64_t block) const {
     return block == persisting_.block || (persistent_ ? ordinaryPoint(block) : newestPoint(block));
@@ -371,7 +374,11 @@ public:
   // The state matches nothing any more and leaves once nothing uses it.
   void invalidateState(uint64_t block) noexcept { states_.invalidate(block); }
   // endRequest returns what remains of the request's spill commitment.
-  void beginRequest(uint64_t requestId, KvMode mode = KvMode::Resident);
+  // With readOnly, the request publishes nothing: its spill's write-through
+  // takes only room no request's point needs (freeDiskSpace's ahead rule),
+  // and the pin's copies are its bound as every request's are.
+  void beginRequest(uint64_t requestId, KvMode mode = KvMode::Resident,
+                    bool readOnly = false);
   void endRequest(uint64_t requestId);
 
   [[nodiscard]] SpillGate spillGate() const noexcept {
@@ -503,6 +510,9 @@ public:
                                   uint32_t committedTokens,
                                   PromptIdentity identity, uint64_t readBytes = 0);
   [[nodiscard]] uint64_t blockAt(uint64_t requestId, uint32_t boundary) const;
+  // As blockAt(), but zero where the request has published no block at the
+  // boundary, as after a request that never reached it.
+  [[nodiscard]] uint64_t publishedBlockAt(uint64_t requestId, uint32_t boundary) const noexcept;
   // False when the state has no copy in RAM: the caller then publishes the one it holds.
   [[nodiscard]] bool reuseCompositeState(uint64_t kvBlock, bool checkpoint) {
     return stateResident(kvBlock) && reuseStoredState(kvBlock, checkpoint);
@@ -535,6 +545,35 @@ public:
   // Writes of a state in use ignore the disk's write budget.
   [[nodiscard]] bool stateInUse(uint64_t kvBlock) const noexcept { return states_.inUse(kvBlock); }
   void noteHead(uint64_t kvBlock) { kv_.noteHead(kvBlock); }
+  // Pins the opening whose head, `head`, ends at this block: its state at the
+  // block and its chain's KV pages are never offered as a victim while the
+  // pin is held, and its head is copied to the disk tier at once (a pin's
+  // first copy passes a spent write budget and takes room from ordinary
+  // copies, never another pin). The head is the page-rounded prefix the
+  // server marks; `salt` and the server's opening identity (openingLo and
+  // openingHi) make the identity a changed opening cannot match. A pin is
+  // replaced by the same opening at a deeper head, released oldest first at
+  // the bound of four per model, and kept with the state's persistent label,
+  // so a restart over a surviving namespace answers present. False when the
+  // cache has no state at the block or cannot write the head's copy: the pin
+  // is not held then, and logged.
+  [[nodiscard]] bool pinOpening(uint64_t block, std::span<const uint32_t> head,
+                                CacheSalt salt, uint64_t openingLo, uint64_t openingHi);
+  // Whether a pin for this opening is held, in RAM or as the disk copy a
+  // restart took back; a present answer refreshes the pin's recency and
+  // publishes nothing.
+  [[nodiscard]] bool openingPresent(std::span<const uint32_t> head, CacheSalt salt,
+                                    uint64_t openingLo, uint64_t openingHi);
+  [[nodiscard]] uint32_t openingPins() const noexcept {
+    return static_cast<uint32_t>(pins_.size());
+  }
+  // Starts or retries the copies of every pin not yet durable; true once
+  // each is on the disk tier (or no pin is held). Polled with the transfers.
+  [[nodiscard]] bool persistOpeningPins();
+  // Before the weights go back: flushes every pin's copies and lets the RAM
+  // copies the disk tier holds whole leave, so an idle release keeps the pins
+  // on the SSD and the next request restores them from it.
+  void releaseOpeningPinsForIdle();
   [[nodiscard]] uint32_t stateDepth(uint64_t kvBlock) const { return kv_.chainLength(kvBlock) * KvCache::pageTokens; }
   // Whether the next checkpoint a reclaim would take lies on this request's chain, before its prompt's end.
   [[nodiscard]] bool checkpointBeforePrompt(uint64_t requestId, uint32_t prompt) const {
@@ -649,6 +688,8 @@ private:
     uint32_t unclearedEnd = 0;
     std::vector<uint64_t> cachedBlocks;
     KvMode mode = KvMode::Resident;
+    // The request publishes nothing (cache_read_only).
+    bool readOnly = false;
     // The last cut page list, and the first page changed since.
     uint64_t revision = 0;
     uint32_t firstChanged = 0;
@@ -1252,6 +1293,48 @@ private:
   uint64_t idleSince_ = 0;
   KvCache kv_;
   StateCache states_;
+  // The pinned openings, oldest first (pinOpening). Declared after its state
+  // and KV caches so that its leases leave the state cache before either
+  // goes.
+  struct OpeningPin final {
+    uint64_t block = 0;
+    uint32_t headTokens = 0;
+    CacheSalt salt;
+    uint64_t lo = 0;
+    uint64_t hi = 0;
+    uint64_t openingLo = 0;
+    uint64_t openingHi = 0;
+    std::vector<uint64_t> chain;
+    std::optional<CompositeStateLease> lease;
+    // Its RAM copies' pages are retained and the state is leased while this
+    // is set; an idle release clears it once the disk copy holds the point.
+    bool ramHeld = true;
+    bool durable = false;
+  };
+  static constexpr size_t kMaximumOpeningPins = 4;
+  // The 128-bit identity of an opening's head: its page-rounded tokens, the
+  // request's cache salt and the server's opening identity, chained. A
+  // prefix's fingerprint is the same, so a deeper head finds the shallower
+  // pin it supersedes.
+  using OpeningFingerprint = std::pair<uint64_t, uint64_t>;
+  [[nodiscard]] static OpeningFingerprint
+  openingFingerprint(std::span<const uint32_t> head, CacheSalt salt,
+                     uint64_t openingLo, uint64_t openingHi) noexcept;
+  // The pin whose identity this is, or none.
+  [[nodiscard]] std::deque<OpeningPin>::iterator
+  findPin(const OpeningFingerprint &fingerprint) noexcept;
+  // Releases a pin: the state's label, its lease, its chain's pages and its
+  // copy's place (the copy stays as an ordinary one). Returns the next pin.
+  std::deque<OpeningPin>::iterator dropPin(std::deque<OpeningPin>::iterator pin) noexcept;
+  // Gives back the RAM a pin holds, the disk copy keeping the point.
+  void releasePinRam(OpeningPin &pin) noexcept;
+  // Adds an already-identified pin over a whole chain; no copy is written.
+  // False when the state or a block is gone.
+  [[nodiscard]] bool holdPin(OpeningPin pin);
+  std::deque<OpeningPin> pins_;
+  // An idle release asked for the pins' RAM back; their copies are flushed
+  // as transfers land (persistOpeningPins).
+  bool pinsIdle_ = false;
   std::unordered_map<uint64_t, Request> requests_;
   RestoredChains wanted_;
   std::vector<UnitRead> unitReads_;

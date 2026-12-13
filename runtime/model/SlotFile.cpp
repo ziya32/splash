@@ -697,6 +697,10 @@ PoolState SlotFile::stagingState(uint64_t bytes, bool held, bool read) const noe
           .rebuildOnly = true};
 }
 
+bool SlotFile::takesWritePastBudget() const noexcept {
+  return writable() && backing_->budget->limitBytes() >= backing_->slotBytes;
+}
+
 bool SlotFile::persistent() const noexcept { return backing_->persistent; }
 
 uint64_t SlotFile::allocatedBytes() const noexcept {

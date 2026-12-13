@@ -73,6 +73,22 @@ private:
   uint64_t kvBlock_ = 0;
 };
 
+// A pinned opening a state's disk copy carries in its label (StateLabel), so
+// that a process that takes the copy back knows its pin: the 128-bit opening
+// identity and the head tokens it covers.
+struct StatePin final {
+  // The opening head's 128-bit fingerprint and the settings' identity.
+  uint64_t lo = 0;
+  uint64_t hi = 0;
+  uint64_t identityLo = 0;
+  uint64_t identityHi = 0;
+  uint32_t headTokens = 0;
+  CacheSalt salt;
+
+  [[nodiscard]] explicit operator bool() const noexcept { return lo || hi; }
+  bool operator==(const StatePin &) const = default;
+};
+
 struct StateCacheSnapshot {
   uint32_t entries = 0;
   uint32_t pinned = 0;
@@ -197,9 +213,16 @@ public:
     return has(kvBlock, [](const Entry &at) { return at.disk != nullptr; });
   }
   // Reads the RAM copy in place, which stays until it lands. Only makeRoom gives up other copies for quota.
-  [[nodiscard]] PersistStatus persist(uint64_t kvBlock, bool makeRoom);
+  // With `pin`, the write is a pinned opening's: it passes a spent write
+  // budget (Cache::pinOpening), and the copy it writes carries the pin label.
+  [[nodiscard]] PersistStatus persist(uint64_t kvBlock, bool makeRoom, bool pin = false);
   // Persistent tier only: labels every disk copy again, with its current recency.
   void relabel() const;
+  // The pin the disk copy's label carries; zero without one.
+  [[nodiscard]] StatePin pin(uint64_t kvBlock) const noexcept;
+  // Records the pin the state at this block is held for, labeling its disk
+  // copy if it has one. Zero clears it, so that a restart takes no pin back.
+  void setPin(uint64_t kvBlock, StatePin pin);
   // The newest unpinned ordinary state in RAM, else the newest such checkpoint; 0 without either.
   [[nodiscard]] uint64_t resumePoint() const noexcept;
   // The oldest unpinned checkpoint in RAM, which a reclaim frees first, or the next after `after`.
@@ -296,7 +319,7 @@ public:
   void invalidate(uint64_t kvBlock) noexcept;
   // Takes back a disk copy that an earlier process left in a persistent tier.
   void adoptDisk(uint64_t kvBlock, std::shared_ptr<const CompositeState> state, uint64_t lastUsed,
-                 bool checkpoint);
+                 bool checkpoint, StatePin pin = {});
   // A restored disk copy that has no RAM copy yet.
   [[nodiscard]] bool promotable(uint64_t kvBlock, const CompositeState *source) const noexcept;
   // The state's tail takes the window units it lacks from `units`.
@@ -328,6 +351,8 @@ private:
     bool checkpoint = false;
     Reply reply = Reply::None;
     bool invalid = false;
+    // The pin the state is held for, which its disk copy's label carries.
+    StatePin pin;
     uint64_t publication = 0;
     RecencyOrder::Node ramNode;
     RecencyOrder::Node diskNode;
