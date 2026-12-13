@@ -756,6 +756,10 @@ bool SlotFile::takesWrite() const noexcept {
   return writable() && budget.limitBytes() >= backing_->slotBytes && budget.admits();
 }
 
+bool SlotFile::takesWritePastBudget() const noexcept {
+  return writable() && backing_->budget->limitBytes() >= backing_->slotBytes;
+}
+
 bool SlotFile::stop(Backing &backing) noexcept {
   if (backing.failed.exchange(true, std::memory_order_relaxed))
     return false;

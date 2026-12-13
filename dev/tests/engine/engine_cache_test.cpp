@@ -1453,7 +1453,7 @@ void testConversationsTakingTurnsAtAFullTemporaryQuotaResume() {
 // that can wait. An Immediate claim passes over a leaf that needs a write and
 // counts it so: short of its need, it takes nothing.
 void testALeafWhoseWriteFindsNoSlotGoesWithItsSubtree() {
-  for (const ClaimSpec claim : {test::kInServiceGrowth,
+  for (const ClaimSpec &claim : {test::kInServiceGrowth,
                                 ClaimSpec{.cls = ClaimClass::InService, .timing = NeedTiming::Immediate}}) {
     test::TestKvTier tier;
     tier.capacity = 1;
@@ -9333,7 +9333,7 @@ void testResumePointAndWantedChainsAreCertainReuse() {
     return units;
   };
   // Prompt 1's state (wanted), prompt 2's and prompt 3's (the resume point).
-  for (const ClaimSpec spec : {ClaimSpec{.cls = ClaimClass::InService}, ClaimSpec{.cls = ClaimClass::Start},
+  for (const ClaimSpec &spec : {ClaimSpec{.cls = ClaimClass::InService}, ClaimSpec{.cls = ClaimClass::Start},
                                ClaimSpec{.cls = ClaimClass::Host, .takesReuse = true}})
     require(offered(spec, {.stateBuffers = 1}).first == 3,
             "a claim of class " + std::to_string(static_cast<int>(spec.cls)) +

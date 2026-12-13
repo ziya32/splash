@@ -327,6 +327,9 @@ public:
   // copy, so the cache asks one for all (StateCache::takesWrite).
   [[nodiscard]] virtual bool canOffload() const noexcept { return false; }
   [[nodiscard]] virtual bool canPersist() const noexcept { return canOffload(); }
+  // The same but the write budget, which a pinned opening's first copy and
+  // its pre-release flush pass (Cache::pinOpening, Cache::flushOpeningPins).
+  [[nodiscard]] virtual bool canPersistPastBudget() const noexcept { return canPersist(); }
   // Starts writing this state to the disk tier and returns the ticket that
   // carries its disk copy; the source is free as soon as the call returns.
   // A null ticket means that the disk quota cannot admit another state.
@@ -337,6 +340,8 @@ public:
   // as they are until the ticket is ready. Null as for offload().
   [[nodiscard]] virtual std::unique_ptr<StateOffload>
   persist(std::function<void()>) const { return {}; }
+  [[nodiscard]] virtual std::unique_ptr<StateOffload>
+  persistPastBudget(std::function<void()>) const { return persist({}); }
   // On a disk copy in a persistent tier, keeps the label with its slot once
   // the write started before has landed (SlotFile::label). Nothing
   // otherwise.

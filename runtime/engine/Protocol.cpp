@@ -909,7 +909,8 @@ ProtocolResult<ClientMessage> decodeRequest(std::vector<uint8_t> &&payload,
       !reader.u32(thinkingEndCount) || !reader.u32(thinking.alsoEnds) ||
       !reader.u32(request.headTokens) ||
       !reader.u32(thinkingStartCount) ||
-      !reader.u32(request.replayTailTokens)) {
+      !reader.u32(request.replayTailTokens) ||
+      !reader.u64(request.openingLo) || !reader.u64(request.openingHi)) {
     return failure<ClientMessage>(
         makeIssue(FailureClass::ProtocolFatal, IssueCode::InvalidPayloadLength,
                   0, "request fixed payload is truncated"));

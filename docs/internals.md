@@ -3038,6 +3038,20 @@ releases its own lane's pages itself: a cut costs the command's fixed work
 again, on Qwen3.8-Flash-Next a pass of the routed experts, which stream, and 14
 cuts made a 237K-token prompt past the memory wall 8% slower to its first token.
 
+A pinned opening is outside every victim choice and every replacement order,
+in memory and on the SSD: its state is leased and its chain's pages retained,
+and its copies wait in no quota order, so no quota, other request's demotion,
+spilling request's write or idle release takes them. Its room is admitted in
+the cache's existing order, from ordinary copies alone, and never another pin.
+The registration is the state's label in the persistent namespace, so a
+restart over a surviving namespace holds the pin again and the pin-status
+query answers present from it.
+
+A read-only request's claims keep what a release walk keeps, the resume point
+and the chains queued requests restore (`ClaimSpec::keepPoints`), and a spill
+of its active KV draws only room no request's point needs; its own pages leave
+memory without a demotion, and a suspended one replays or recomputes.
+
 The resume point is the newest ordinary state in RAM (`StateCache::resumePoint`),
 the one a conversation's next turn most likely resumes from; the chains queued
 requests will restore are of certain reuse too. Only the KV of the lanes in
@@ -5034,6 +5048,14 @@ The engine receives `ignore_eos` as bit 0 of the request frame's flags word,
 `return_progress` as bit 1, the thinking header as bit 4, the image spans'
 frame counts as bit 5, `pin_prefix` as bit 6 and `cache_read_only` as bit 7;
 the word rejects undefined bits.
+A request that pins its opening carries,
+beside its head's tokens, the 128-bit identity of the settings its head does
+not (the served model, the template and the thinking setting), which with the
+cache salt makes the pin's identity. An `OpeningStatusRequest` frame asks
+whether a pin for an identity is held: its correlation id, the salt, the
+identity and the head's tokens, answered by an `OpeningStatus` event with the
+same correlation id and a present bit. The engine reads its pin set; it runs no
+model and prefills nothing.
 
 A request whose thinking a budget caps may carry a thinking budget: its tokens,
 the end tokens the engine selects where it runs out, the last of which closes

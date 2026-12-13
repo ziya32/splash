@@ -150,6 +150,7 @@ validateLimits(const ProtocolLimits &limits);
 //  114 u32 headTokens
 //  118 u32 thinking start token count, zero without a self-opening budget
 //  122 u32 replayTailTokens
+//  126 u64 openingLo, u64 openingHi (the opening's identity beside its head's)
 // then the prompt tokens, the 40-byte image spans (u32 offset, tokens, grid
 // height and width in patches, content height and width in pixels, u64 digest
 // low and high halves), the score tokens, the thinking end tokens, the
@@ -158,7 +159,7 @@ validateLimits(const ProtocolLimits &limits);
 // request carries no pixels: the engine asks for the pixels of the images its
 // start encodes (PixelsRequestEvent), which the client sends one image a
 // frame (ImagePixelsFrame), a video group's two frames in one.
-inline constexpr uint64_t kRequestFixedBytes = 126;
+inline constexpr uint64_t kRequestFixedBytes = 142;
 inline constexpr uint32_t kNoThinkingBudget = 0xFFFFFFFFU;
 // A thinking budget's end holds 1 to kMaximumThinkingEndTokens tokens, and
 // its start, where the model opens its thinking itself, at most
@@ -212,6 +213,12 @@ struct RequestFrame {
   // the last this many prompt tokens, instead of before the generation prompt;
   // zero takes the generation prompt's page.
   uint32_t replayTailTokens = 0;
+  // The 128-bit identity of the opening's settings its head's tokens do not
+  // carry (the served model, the server's template and the thinking setting),
+  // which a request that pins its opening sends; zero for one that does not
+  // (engine::EngineRequest::pinPrefix, Cache::pinOpening).
+  uint64_t openingLo = 0;
+  uint64_t openingHi = 0;
   // RequestFlag bits and kReturnProgressFlag.
   uint32_t flags = 0;
   // The request's cache_salt as the server hashed it; zero without one.

@@ -34,11 +34,25 @@ struct StateLabel final {
   // The state's boundary: its block's chain, in tokens.
   uint32_t tokens = 0;
   uint32_t checkpoint = 0;
+  // The opening this state is pinned for, if it is: the 128-bit fingerprint
+  // of its head, the 128-bit identity of the settings its head does not carry
+  // and the head tokens it covers. Zero otherwise; the pin's registration is
+  // this label, so a restart over a surviving namespace answers present.
+  uint64_t openingLo = 0;
+  uint64_t openingHi = 0;
+  uint64_t identityLo = 0;
+  uint64_t identityHi = 0;
+  uint32_t headTokens = 0;
+  // Zero, so that every byte of a label is written.
+  uint32_t reserved = 0;
+  // The cache salt the opening's blocks were keyed by.
+  uint64_t saltLo = 0;
+  uint64_t saltHi = 0;
 };
 
 static_assert(std::endian::native == std::endian::little);
 static_assert(std::is_trivially_copyable_v<KvBlockLabel> && sizeof(KvBlockLabel) == 168);
-static_assert(std::is_trivially_copyable_v<StateLabel> && sizeof(StateLabel) == 24);
+static_assert(std::is_trivially_copyable_v<StateLabel> && sizeof(StateLabel) == 80);
 
 template <typename Label>
 [[nodiscard]] std::vector<std::byte> encodeLabel(const Label &label) {

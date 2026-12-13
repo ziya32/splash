@@ -65,7 +65,7 @@ _MAGIC = b"SPLH"
 _HEADER = struct.Struct("<4sHHQ")
 # Replay can update the integer deadlines without decoding sampling floats.
 _REQUEST_HEAD = struct.Struct("<QBBQQ")
-_REQUEST = struct.Struct(_REQUEST_HEAD.format + "IIIffIffffQIIIQQIIIIII")
+_REQUEST = struct.Struct(_REQUEST_HEAD.format + "IIIffIffffQIIIQQIIIIIIQQ")
 _IMAGE_SPAN = struct.Struct("<IIIIIIQQ")
 # Cancel and Stop: one request id.
 _REQUEST_END = struct.Struct("<Q")
@@ -108,7 +108,7 @@ assert (
     and sys.byteorder == "little"
 )
 assert _HEADER.size == FRAME_HEADER_BYTES
-assert _REQUEST.size == 126
+assert _REQUEST.size == 142
 assert _IMAGE_SPAN.size == 40
 assert _READY.size == 21
 assert _START.size == 27
@@ -425,6 +425,11 @@ class RequestFrame:
     # last this many prompt tokens, instead of before the generation prompt.
     # Zero takes the generation prompt's page.
     replay_tail_tokens: int = 0
+    # The 128-bit identity of the opening's settings its head does not carry
+    # (the served model, the server's template and the thinking setting), for
+    # a request that pins its opening; zero otherwise.
+    opening_lo: int = 0
+    opening_hi: int = 0
 
 
 @dataclass(slots=True, frozen=True)
@@ -1079,6 +1084,8 @@ def _validated_request(
             raise ValueError("generation prompt must leave a prompt token")
         if _u32(request.head_tokens, "head tokens") >= len(prompt):
             raise ValueError("head must leave a prompt token")
+        opening_lo = _u64(request.opening_lo, "opening identity low half")
+        opening_hi = _u64(request.opening_hi, "opening identity high half")
         replay_tail = _u32(request.replay_tail_tokens, "replay tail tokens")
         if replay_tail and (
             replay_tail >= len(prompt)
@@ -1199,7 +1206,7 @@ def _validated_request(
         _integer(request.cache_salt, 0, (1 << 128) - 1, "cache salt")
     except ValueError as error:
         _fail_request(IssueCode.INTEGER_OVERFLOW, str(error), request_id)
-    return prompt, scores, sampling, end, start
+    return prompt, scores, sampling, end, start, opening_lo, opening_hi
 
 
 def _mask_payload(values):
@@ -1222,7 +1229,9 @@ def _frame(frame_type: FrameType, payload_bytes: int) -> bytearray:
 def _request_frame(request: RequestFrame) -> bytearray:
     """The whole request frame, header included, in one buffer that each part
     is copied into once: a prompt runs to a million tokens."""
-    prompt, scores, sampling, end, start = _validated_request(request)
+    prompt, scores, sampling, end, start, opening_lo, opening_hi = _validated_request(
+        request
+    )
     spans = request.image_spans
     # Each span's frame count after the thinking tokens, where one holds more
     # than an image's one.
@@ -1271,6 +1280,8 @@ def _request_frame(request: RequestFrame) -> bytearray:
         request.head_tokens,
         len(start),
         request.replay_tail_tokens,
+        opening_lo,
+        opening_hi,
     )
     for index, span in enumerate(request.image_spans):
         _IMAGE_SPAN.pack_into(
