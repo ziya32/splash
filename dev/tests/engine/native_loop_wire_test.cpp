@@ -160,6 +160,31 @@ void testSnapshotReportsLiveRequests() {
   require(loop.statusSnapshot().activeRequests.empty(), "a finished request is still reported");
 }
 
+// The opening's pin status is answered from the pin set: absent when no pin
+// is held, with no model run and no command.
+void testOpeningStatusIsAbsentWithoutAPin() {
+  engine::NativeLoopConfig config;
+  config.engine.maxContext = 1024;
+  LoopFixture fixture(config);
+  engine::NativeRuntime &loop = fixture.loop;
+  loop.announceReady(protocol::peer::kTestReady);
+  protocol::OpeningStatusRequestFrame query;
+  query.correlationId = 77;
+  query.cacheSalt = {1, 2};
+  query.openingLo = 3;
+  query.openingHi = 4;
+  query.headTokens = std::vector<uint32_t>(64, 5);
+  require(loop.receive(protocol::peer::serialize(query)),
+          "the opening status query failed to arrive");
+  require(!loop.commandInFlight(), "the opening status query ran a command");
+  bool answered = false;
+  for (const auto &message : fixture.events()) {
+    if (const auto *event = std::get_if<protocol::OpeningStatusEvent>(&message))
+      answered = event->correlationId == 77 && !event->present;
+  }
+  require(answered, "the opening status query was not answered absent");
+}
+
 void testWireLifecycleAndCacheHit() {
   engine::NativeLoopConfig config;
   config.engine.maxContext = 1024;
@@ -1407,6 +1432,7 @@ void testConstrainedMaskExchange() {
 
 std::span<const test::TestCase> wireTests() {
   static constexpr test::TestCase kTests[] = {
+      {"testOpeningStatusIsAbsentWithoutAPin", testOpeningStatusIsAbsentWithoutAPin},
       {"testWireLifecycleAndCacheHit", testWireLifecycleAndCacheHit},
       {"testSnapshotReportsLiveRequests", testSnapshotReportsLiveRequests},
       {"testGenerationPromptBoundsTheReplayState", testGenerationPromptBoundsTheReplayState},
