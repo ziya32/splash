@@ -800,9 +800,11 @@ void namespaceNamesTheSlotFormat() {
     uniform.format = format;
     require(name(uniform, model.stateLayout) != mixedName, "a mixed cache shares a uniform cache's namespace");
   }
-  // A changed name orphans users' caches, so these are pinned.
+  // A changed name orphans users' caches, so these are pinned. Format 7 carries
+  // each opening's pin in its state labels; format 6's name was
+  // 92ee674bad5c9fa9e29fae7f733620e9.
   const std::string denseName = name(dense, model.stateLayout);
-  require(denseName == "92ee674bad5c9fa9e29fae7f733620e9",
+  require(denseName == "09ef053b10117d484e1a07581fc55084",
           "a dense layout's cache namespace changed to " + denseName + ": its caches would be emptied");
   require(name(flashNext, model.stateLayout) != "06d3cbb9e548c52d3d582ff9e5d16453" &&
               name(flashNextBf16, model.stateLayout) != "80a5feae1f55cd1b06749217aedfdae3",

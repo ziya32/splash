@@ -652,6 +652,8 @@ where Splash created it. To delete the cache, stop the server and delete the fol
   app say how much went. It looks in the default folder and in the one that
   `--cache-dir` names.
 - Some upgrades start the cache empty once, as 1.9.3 does.
+- A start on the product's cache format 7 starts every cache empty once: a
+  state's label carries the opening it is pinned for.
 - One server holds a cache at a time. Another waits 20 s and then uses temporary
   files, as `auto` does on a network volume or one with too little room.
 

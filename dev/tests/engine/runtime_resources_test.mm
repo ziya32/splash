@@ -543,13 +543,13 @@ void testPersistentCacheNamespace() {
               "--disable-ane shared the cache namespace of a start with the Neural Engine");
     }
   }
-  // Format 3's name was 0b4ff9eaa3b883eed2a98ac9a4fc5b93: 1.9.1 wrote copies computed from misread experts under it.
-  // Format 4's was 615aee96cea4ae32683cf4f7085586e4: 1.9.2 writes plain text under it, and other GDN states.
-  // Format 5's was 1c32ead7c1ff8ac9b1106538aa035063, which no release wrote.
-  require(name == "92ee674bad5c9fa9e29fae7f733620e9" &&
+  // Format 6's name was 92ee674bad5c9fa9e29fae7f733620e9.
+  // Format 7 carries each opening's pin in its state labels; a start on it
+  // starts every cache cold once.
+  require(name == "09ef053b10117d484e1a07581fc55084" &&
               persistentCacheNamespace(identity('a', "build", kv::Format::Int8), model.stateLayout) == name &&
               persistentCacheNamespace(identity('a', "build", kv::Format::Int8), bfloatStates) == name,
-          "a dense layout's cache namespace is not the one its codes name in format 6");
+          "a dense layout's cache namespace is not the one its codes name in format 7");
   // A QSA layout's pages hold token-major values and the index's pooled
   // keys, and its states the PLE history and the index's pending keys.
   RuntimeCacheIdentity tokenMajor = identity('a', "build", kv::Format::Int8), indexed = tokenMajor;
