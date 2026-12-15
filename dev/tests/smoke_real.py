@@ -805,6 +805,8 @@ def run(port: int, model: str) -> None:
     )
     print("chat streaming: PASS", flush=True)
 
+    run_read_only(port, model, nonce, switch)
+
     code, tool_response = request(
         port,
         "POST",
@@ -936,6 +938,67 @@ def run(port: int, model: str) -> None:
         run_text_only(port, model, nonce)
     run_protocol_extensions(port, model, vision, switch)
     run_judgments(port, model, nonce)
+
+
+def run_read_only(port: int, model: str, nonce: str, switch: bool) -> None:
+    """A cache_read_only reply long enough to cross a KV page in decode. A
+    publishing turn leaves the prompt's cached prefix, then the read-only turn
+    restores it and decodes past a state boundary without publishing a state
+    or a block. The engine failed with "state boundary KV block is not
+    published" on the reply state such a decode captures."""
+    prompt = (
+        "List the integers from 1 to 100 in order, separated by spaces, and "
+        f"nothing else. Request {nonce}."
+    )
+    code, primed = request(
+        port,
+        "POST",
+        "/v1/chat/completions",
+        chat_body(model, prompt, max_completion_tokens=32),
+    )
+    require(code == 200, f"the read-only prompt's priming turn failed: {primed!r}")
+    before = runtime_status(port)
+    code, reply = request(
+        port,
+        "POST",
+        "/v1/chat/completions",
+        chat_body(
+            model,
+            prompt,
+            max_completion_tokens=output_limit(64, switch),
+            cache_read_only=True,
+        ),
+    )
+    require(code == 200, f"a cache_read_only reply failed: {reply!r}")
+    usage = reply.get("usage", {})
+    require(
+        usage.get("completion_tokens", 0) > 32,
+        f"the cache_read_only reply did not cross a 32-token KV page: {usage!r}",
+    )
+    require(answer_text(reply), f"the cache_read_only reply was empty: {reply!r}")
+    after = runtime_status(port)
+    require(
+        after["transport"]["restarts"] == before["transport"]["restarts"]
+        and after["ready"]
+        and after["metal"]["healthy"],
+        "a cache_read_only reply destabilized the runtime",
+    )
+    require(
+        after["requests"]["completed"] == before["requests"]["completed"] + 1
+        and after["requests"]["failed"] == before["requests"]["failed"],
+        f"a cache_read_only reply did not complete once: "
+        f"{before['requests']} -> {after['requests']}",
+    )
+    require(
+        after["cache"]["state_captures"] == before["cache"]["state_captures"]
+        and after["cache"]["checkpoint_publications"]
+        == before["cache"]["checkpoint_publications"]
+        and after["cache"]["replay_state_publications"]
+        == before["cache"]["replay_state_publications"],
+        f"a cache_read_only reply published a state: "
+        f"{before['cache']} -> {after['cache']}",
+    )
+    print("cache read-only reply: PASS", flush=True)
 
 
 # Words whose characters the Qwen tokenizer splits across two tokens each.
