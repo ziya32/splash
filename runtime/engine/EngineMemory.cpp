@@ -311,10 +311,16 @@ uint64_t Engine::chainEnd(const CacheLookup &lookup) noexcept {
 
 uint64_t Engine::chainEnd(const Request &active) const {
   const uint64_t id = active.request.id;
-  const uint32_t held = scheduler_.phase(id) == Phase::Prefill ? scheduler_.promptProcessed(id)
-                                                                : active.publishedTokens;
+  // A read-only request publishes no block: its chain ends at the state it
+  // restored, not at its progress.
+  const uint32_t held = active.request.cacheReadOnly || scheduler_.phase(id) != Phase::Prefill
+                            ? active.publishedTokens
+                            : scheduler_.promptProcessed(id);
   const uint32_t boundary = held - held % KvCache::pageTokens;
-  return boundary ? cache_.blockAt(id, boundary) : 0;
+  return boundary ? active.request.cacheReadOnly
+                        ? cache_.publishedBlockAt(id, boundary)
+                        : cache_.blockAt(id, boundary)
+                  : 0;
 }
 
 uint32_t Engine::spillPages(const Request &active, uint32_t copied) const {
@@ -726,7 +732,8 @@ uint32_t Engine::reserveCaptures(Request &active, const BatchItem &item,
 
 void Engine::reserveReplyCapture(Request &active, std::vector<StateCapture> &states,
                                  std::vector<LaneCapture> &captures, bool supersedes) {
-  if (!model_.capturesInDecode())
+  // A read-only request publishes no KV block, so its reply captures no state.
+  if (!model_.capturesInDecode() || active.request.cacheReadOnly)
     return;
   // Reserve only for a page the cycle can reach: at most a verify block's rows, and none past the output limit.
   const auto held = static_cast<uint32_t>(active.exactTokens.size());

@@ -1124,6 +1124,29 @@ TEST(AReadOnlyRequestPublishesNothing) {
           "a cold read-only request's prompt stayed cached");
 }
 
+// A read-only reply that crosses the page a reply state captures keeps no
+// state: its KV is never published, so the page has no state-boundary block.
+TEST(AReadOnlyReplyCapturesNoState) {
+  test::EngineHarness h({.pages = 32});
+  Executor &model = h.model;
+  Events &events = h.events;
+  engine::Engine &engine = h.engine;
+  model.decodeFinishes = false;
+  std::vector<uint32_t> prompt(97);
+  std::iota(prompt.begin(), prompt.end(), 1);
+  EngineRequest turn = conversationTurn(1, prompt, 40);
+  turn.cacheReadOnly = true;
+  engine.submit(std::move(turn));
+  h.runUntilIdle();
+  require(events.completedCount == 1 && events.failedCount == 0,
+          "a read-only reply failed at the state it would capture");
+  require(model.captures.empty(), "a read-only request captured a reply state");
+  require(h.cache.snapshot().stateCache.entries == 0,
+          "a read-only request published a state");
+  require(h.cache.probe(prompt, {}).cachedTokens() == 0,
+          "a read-only request published a block");
+}
+
 // A head (headTokens), a short one too, keeps an ordinary state at its last whole page, from which a second
 // conversation resumes, wherever the first one's replay point fell. A prompt without a head keeps none.
 TEST(ASecondConversationResumesAtASharedHead) {
