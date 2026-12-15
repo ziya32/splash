@@ -1310,6 +1310,29 @@ void testAReadOnlyRequestPublishesNothing() {
           "a cold read-only request's prompt stayed cached");
 }
 
+// A read-only reply that crosses the page a reply state captures keeps no
+// state: its KV is never published, so the page has no state-boundary block.
+void testAReadOnlyReplyCapturesNoState() {
+  test::EngineHarness h({.pages = 32});
+  Executor &model = h.model;
+  Events &events = h.events;
+  engine::Engine &engine = h.engine;
+  model.decodeFinishes = false;
+  std::vector<uint32_t> prompt(97);
+  std::iota(prompt.begin(), prompt.end(), 1);
+  EngineRequest turn = conversationTurn(1, prompt, 40);
+  turn.cacheReadOnly = true;
+  engine.submit(std::move(turn));
+  h.runUntilIdle();
+  require(events.completedCount == 1 && events.failedCount == 0,
+          "a read-only reply failed at the state it would capture");
+  require(model.captures.empty(), "a read-only request captured a reply state");
+  require(h.cache.snapshot().stateCache.entries == 0,
+          "a read-only request published a state");
+  require(h.cache.probe(prompt, {}).cachedTokens() == 0,
+          "a read-only request published a block");
+}
+
 void testASecondConversationResumesAtASharedHead() {
   for (const uint32_t headTokens : {3000U, 1024U, 512U, 0U}) {
     test::EngineHarness h({.pages = 1024});
@@ -4045,6 +4068,7 @@ std::span<const test::TestCase> requestsTests() {
       {"testEndedReplyKeepsItsLastCheckpoint", testEndedReplyKeepsItsLastCheckpoint},
       {"testAPinnedOpeningIsHeldPastItsRequest", testAPinnedOpeningIsHeldPastItsRequest},
       {"testAReadOnlyRequestPublishesNothing", testAReadOnlyRequestPublishesNothing},
+      {"testAReadOnlyReplyCapturesNoState", testAReadOnlyReplyCapturesNoState},
       {"testASecondConversationResumesAtASharedHead", testASecondConversationResumesAtASharedHead},
       {"testASecondConversationResumesAtAShortHeadWhateverTheFirstMessage",
        testASecondConversationResumesAtAShortHeadWhateverTheFirstMessage},
