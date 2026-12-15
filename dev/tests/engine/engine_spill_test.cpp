@@ -164,6 +164,20 @@ void testConversionCommitsTheHistoryWithoutCopies() {
   }
 }
 
+// A read-only prompt that meets the memory wall has no published block to
+// convert or count: it is refused without converting or writing.
+void testAReadOnlyPromptAtTheMemoryWall() {
+  Spilling spill(8, false, 100'000, 0, {4}, test::commandShape(64));
+  spill.storage.budgetPages = 6;
+  EngineRequest turn = Spilling::prompt(1, 1, 10, 1);
+  turn.cacheReadOnly = true;
+  spill.engine.submit(std::move(turn));
+  spill.runUntilIdle();
+  require(spill.events.completedCount == 0 && spill.events.failures.size() == 1 &&
+              spill.engine.snapshot().spill.converted == 0 && spill.tier.writes.empty(),
+          "a read-only prompt at the memory wall converted or wrote an unpublished chain");
+}
+
 // A converting lane whose restored history has copies spills those pages at once and decodes its
 // whole output rather than ending at the wall.
 void testConversionSpillsAHistoryWithCopies() {
@@ -4890,6 +4904,7 @@ std::span<const test::TestCase> spillTests() {
       {"testAdmissionSpillsWhatMemoryCannotHold", testAdmissionSpillsWhatMemoryCannotHold},
       {"testSpillCommitmentCoversTheChainWithoutCopies", testSpillCommitmentCoversTheChainWithoutCopies},
       {"testConversionCommitsTheHistoryWithoutCopies", testConversionCommitsTheHistoryWithoutCopies},
+      {"testAReadOnlyPromptAtTheMemoryWall", testAReadOnlyPromptAtTheMemoryWall},
       {"testConversionSpillsAHistoryWithCopies", testConversionSpillsAHistoryWithCopies},
       {"testAConversionWithCopiesRunsInTheCommandItConvertsFor",
        testAConversionWithCopiesRunsInTheCommandItConvertsFor},
