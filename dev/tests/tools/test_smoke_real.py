@@ -871,6 +871,7 @@ class SmokeRealTests(unittest.TestCase):
                     ) as extensions,
                     mock.patch.object(smoke_real, "run_judgments"),
                     mock.patch.object(smoke_real, "run_sampling") as sampling,
+                    mock.patch.object(smoke_real, "run_read_only") as read_only,
                     mock.patch.object(
                         smoke_real, "run_thinking_budget_under_grammar"
                     ) as thinking_budget,
@@ -883,10 +884,103 @@ class SmokeRealTests(unittest.TestCase):
                 self.assertEqual(images.called, vision)
                 self.assertEqual(text_only.called, not vision)
                 self.assertEqual(extensions.call_args.args[2], vision)
+                self.assertTrue(read_only.called)
                 self.assertEqual(
                     any(path == "/apply-template" for _, path, _ in server.calls),
                     later_system != "unsupported",
                 )
+
+    def run_read_only(self, changes=(), switch=True, completion=64, content="1 2 3"):
+        """Runs the cache_read_only scenario over a scripted engine. Each change
+        (status read, section, key, value) sets a key of one status read;
+        returns the bodies the two Chat requests sent."""
+        statuses = [
+            {
+                "ready": True,
+                "metal": {"healthy": True},
+                "transport": {"restarts": 0},
+                "requests": {"completed": 4, "failed": 1},
+                "cache": {
+                    "state_captures": 2,
+                    "checkpoint_publications": 3,
+                    "replay_state_publications": 4,
+                },
+            },
+            {
+                "ready": True,
+                "metal": {"healthy": True},
+                "transport": {"restarts": 0},
+                "requests": {"completed": 5, "failed": 1},
+                "cache": {
+                    "state_captures": 2,
+                    "checkpoint_publications": 3,
+                    "replay_state_publications": 4,
+                },
+            },
+        ]
+        for read, section, key, value in changes:
+            statuses[read][section][key] = value
+        answers = [
+            {
+                "choices": [{"message": {"content": "numbers"}}],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 32},
+            },
+            {
+                "choices": [{"message": {"content": content}}],
+                "usage": {"prompt_tokens": 20, "completion_tokens": completion},
+            },
+        ]
+        turns = []
+
+        def request(port, method, path, body=None, **_kwargs):
+            turns.append(json.loads(json.dumps(body)))
+            return 200, answers[len(turns) - 1]
+
+        with (
+            mock.patch.object(smoke_real, "request", request),
+            mock.patch.object(smoke_real, "runtime_status", side_effect=statuses),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            smoke_real.run_read_only(8000, "test-model", "nonce", switch)
+        return turns
+
+    def test_read_only_scenario_crosses_a_page_and_publishes_nothing(self):
+        turns = self.run_read_only()
+        self.assertEqual([turn["max_completion_tokens"] for turn in turns], [32, 64])
+        self.assertNotIn("cache_read_only", turns[0])
+        self.assertTrue(turns[1]["cache_read_only"])
+        turns = self.run_read_only(switch=False)
+        self.assertEqual(
+            [turn["max_completion_tokens"] for turn in turns],
+            [32, 64 + smoke_real.REASONING_ROOM],
+        )
+
+    def test_read_only_scenario_requires_a_completed_reply_and_no_publication(self):
+        for name, changes, completion, content in (
+            ("no page crossed", (), 32, "1 2 3"),
+            ("empty reply", (), 64, ""),
+            ("runtime restarted", ((1, "transport", "restarts", 1),), 64, "1 2 3"),
+            ("request failed", ((1, "requests", "failed", 2),), 64, "1 2 3"),
+            ("request not completed", ((1, "requests", "completed", 4),), 64, "1 2 3"),
+            ("state capture", ((1, "cache", "state_captures", 3),), 64, "1 2 3"),
+            (
+                "checkpoint publication",
+                ((1, "cache", "checkpoint_publications", 4),),
+                64,
+                "1 2 3",
+            ),
+            (
+                "replay state publication",
+                ((1, "cache", "replay_state_publications", 5),),
+                64,
+                "1 2 3",
+            ),
+        ):
+            with (
+                self.subTest(name=name),
+                self.assertRaises(smoke_real.SmokeFailure),
+            ):
+                self.run_read_only(changes, completion=completion, content=content)
 
     def test_a_model_that_reasons_by_itself_has_room_to_answer(self):
         # Where a request's effort leaves the model reasoning, each request
@@ -952,6 +1046,7 @@ class SmokeRealTests(unittest.TestCase):
                     ) as extensions,
                     mock.patch.object(smoke_real, "run_judgments"),
                     mock.patch.object(smoke_real, "run_sampling") as sampling,
+                    mock.patch.object(smoke_real, "run_read_only"),
                     mock.patch.object(
                         smoke_real, "run_thinking_budget_under_grammar"
                     ) as thinking_budget,
